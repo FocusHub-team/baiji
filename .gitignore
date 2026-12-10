@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+
+# Environment variables & secrets
+.env
+.env.local
+.env.*.local
+
+# RPA browser sessions, cookies & downloaded financial reports (sensitive!)
+.rpa-profile/
+.rpa-downloads/
+backend/.rpa-profile/
+backend/.rpa-downloads/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

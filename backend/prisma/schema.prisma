@@ -1,0 +1,251 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// 电商渠道枚举：有赞 / 快手 / 小红书
+enum ChannelType {
+  YOUZAN
+  KUAISHOU
+  XIAOHONGSHU
+}
+
+/// 账期核算状态
+enum BatchStatus {
+  DRAFT       // 草稿（刚创建）
+  IMPORTED    // 已导入原始表
+  RECONCILED  // 已完成三单勾稽
+  ARCHIVED    // 已归档锁定
+}
+
+/// 原始账单文件类型
+enum BillFileType {
+  ORDER       // 订单明细
+  FUND        // 资金明细 / 对账单明细
+  SETTLEMENT  // 结算明细 / 货款账单（快手、小红书）
+}
+
+/// 核算账期（按渠道 + 月份唯一）
+model AccountingBatch {
+  id                     String      @id @default(cuid())
+  channel                ChannelType
+  period                 String      // 核算月份，格式 YYYY-MM，如 2026-10
+  title                  String      // 账期名称，如 "2026-10 有赞月度核算"
+  status                 BatchStatus @default(DRAFT)
+  orderFileName          String?
+  fundFileName           String?
+  settlementFileName     String?
+  orderCount             Int         @default(0)
+  fundCount              Int         @default(0)
+  settlementCount        Int         @default(0)
+  carryOverInCount       Int         @default(0) // 结转自上月的遗留订单数
+  reconciledAt           DateTime?
+  remark                 String?
+  createdAt              DateTime    @default(now())
+  updatedAt              DateTime    @updatedAt
+
+  orders                 OrderRecord[]
+  funds                  FundRecord[]
+  settlements            SettlementRecord[]
+  reconciliationItems    ReconciliationItem[]
+  monthlySummary         MonthlySummary?
+
+  @@unique([channel, period])
+  @@index([period])
+}
+
+/// 原始订单明细
+model OrderRecord {
+  id                  String          @id @default(cuid())
+  batchId             String
+  batch               AccountingBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  orderNo             String
+  orderStatus         String          // 交易成功 / 交易关闭 / 已关闭 / 已发货 等
+  orderCreatedAt      String?         // 订单创建时间
+  shippedAt           String?         // 订单发货时间
+  completedAt         String?         // 交易成功 / 订单完成时间
+  paidAmount          Decimal         @db.Decimal(14, 2) // 实付金额 / 商家应收金额
+  rawData             Json?           // 保留原始行数据便于审计导出
+  createdAt           DateTime        @default(now())
+
+  @@index([batchId, orderNo])
+}
+
+/// 原始资金明细（对账单/动账明细）
+model FundRecord {
+  id                  String          @id @default(cuid())
+  batchId             String
+  batch               AccountingBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  orderNo             String?         // 业务单号 / 关联订单号
+  fundType            String          // 原始类型 / 动账类型
+  description         String?         // 描述 / 备注原文
+  normalizedCategory  String          // 清洗归类后的备注（如“订单入账”、“快手小店交易结算”）
+  incomeAmount        Decimal         @default(0) @db.Decimal(14, 2) // 收入
+  expenseAmount       Decimal         @default(0) @db.Decimal(14, 2) // 支出
+  netAmount           Decimal         @default(0) @db.Decimal(14, 2) // 发生额（收入 - 支出，或快手发生额）
+  bookedAt            String?         // 入账 / 动账时间
+  rawData             Json?
+  createdAt           DateTime        @default(now())
+
+  @@index([batchId, orderNo])
+  @@index([batchId, normalizedCategory])
+}
+
+/// 原始结算明细（快手货款账单 / 小红书订单结算款）
+model SettlementRecord {
+  id                  String          @id @default(cuid())
+  batchId             String
+  batch               AccountingBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  orderNo             String
+  platformFee         Decimal         @default(0) @db.Decimal(14, 2) // 快手：技术服务费 / 小红书：平台佣金
+  influencerFee       Decimal         @default(0) @db.Decimal(14, 2) // 快手：达人佣金 / 小红书：买手佣金
+  refundAmount        Decimal         @default(0) @db.Decimal(14, 2) // 订单退款（快手）
+  settlementAmount    Decimal         @default(0) @db.Decimal(14, 2) // 结算金额
+  settledAt           String?
+  rawData             Json?
+  createdAt           DateTime        @default(now())
+
+  @@index([batchId, orderNo])
+}
+
+/// 核心对账表：【发货v收款】明细行
+model ReconciliationItem {
+  id                  String          @id @default(cuid())
+  batchId             String
+  batch               AccountingBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  channel             ChannelType
+  sourcePeriod        String          // 订单归属月份（本月或上月结转月份，如 2026-09 / 2026-10）
+  prevRemark          String?         // 上月备注（有赞 A 列，或快手/小红书结转标记）
+  orderNo             String
+  orderStatus         String
+  orderCreatedAt      String?
+  shippedAt           String?
+  completedAt         String?
+  orderAmount         Decimal         @db.Decimal(14, 2) // 订单实付金额 / 商家应收金额
+  matchedReceipt      Decimal?        @db.Decimal(14, 2) // 匹配收款（null 表示未匹配 #N/A）
+  rawDiff             Decimal?        @db.Decimal(14, 2) // 初步差异 = 订单金额 - 匹配收款
+  platformFee         Decimal         @default(0) @db.Decimal(14, 2) // 技术服务费 / 平台佣金
+  influencerFee       Decimal         @default(0) @db.Decimal(14, 2) // 达人佣金 / 买手佣金
+  refundAmount        Decimal         @default(0) @db.Decimal(14, 2) // 退款
+  feeDiff             Decimal?        @db.Decimal(14, 2) // 费用差异（扣除服务费/佣金/退款后的净差异）
+  statusCategory      String          // 标准化归类编码：MATCHED / MISMATCH / CLOSED / SHIPPED_UNPAID / UNSHIPPED / REMOVED
+  remark              String          // SOP 标准备注文本，如“10月发货收款一致-费用差异”、“10月已发货未收款”
+  isCarryOver         Boolean         @default(false) // 是否来自上月遗留结转
+  isManualAdjusted    Boolean         @default(false) // 是否人工复核修改过
+  manualNote          String?         // 人工复核说明
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  @@index([batchId, statusCategory])
+  @@index([batchId, orderNo])
+  @@index([channel, statusCategory])
+}
+
+/// 跨月遗留订单追踪池（已发货未收款 / 未发货）
+model CarryOverOrder {
+  id                  String          @id @default(cuid())
+  channel             ChannelType
+  originPeriod        String          // 首次产生遗留的月份，如 2026-09
+  lastPeriod          String          // 最近一次追踪的月份
+  orderNo             String
+  orderStatus         String
+  orderCreatedAt      String?
+  shippedAt           String?
+  completedAt         String?
+  orderAmount         Decimal         @db.Decimal(14, 2)
+  lastRemark          String          // 上次备注，如“9月已发货未收款”
+  poolStatus          String          @default("OPEN") // OPEN（待核销）/ RESOLVED（已闭环）/ REMOVED（已清理）
+  resolvedPeriod      String?         // 核销闭环月份
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  @@unique([channel, orderNo])
+  @@index([channel, poolStatus])
+}
+
+/// 月度核算汇总表（对应 SOP 最终汇总 Sheet）
+model MonthlySummary {
+  id                  String          @id @default(cuid())
+  batchId             String          @unique
+  batch               AccountingBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  channel             ChannelType
+  period              String
+  totalOrderAmount    Decimal         @default(0) @db.Decimal(14, 2) // 订单实付/应收总额
+  confirmedRevenue    Decimal         @default(0) @db.Decimal(14, 2) // 核算确认收入（收款一致订单实付汇总）
+  totalMatchedReceipt Decimal         @default(0) @db.Decimal(14, 2) // 匹配到账收款总额
+  totalPlatformFee    Decimal         @default(0) @db.Decimal(14, 2) // 技术服务费 / 平台佣金汇总
+  totalInfluencerFee  Decimal         @default(0) @db.Decimal(14, 2) // 达人佣金 / 买手佣金汇总
+  totalRefundAmount   Decimal         @default(0) @db.Decimal(14, 2) // 退款汇总
+  totalDiffAmount     Decimal         @default(0) @db.Decimal(14, 2) // 未平差异总额
+  shippedUnpaidAmount Decimal         @default(0) @db.Decimal(14, 2) // 本月已发货未收款金额
+  unshippedAmount     Decimal         @default(0) @db.Decimal(14, 2) // 本月未发货金额
+  closedAmount        Decimal         @default(0) @db.Decimal(14, 2) // 本月订单关闭金额
+  openingReceivable   Decimal?        @db.Decimal(14, 2) // 手工/结转期初应收账款余额
+  openingCashBalance  Decimal?        @db.Decimal(14, 2) // 手工/反推资金账户期初余额
+  fundPivotJson       Json            // 资金明细透视汇总
+  reconPivotJson      Json            // 发货v收款透视汇总
+  updatedAt           DateTime        @updatedAt
+}
+
+/// 渠道字段映射与核算规则配置
+model ChannelRuleConfig {
+  id                    String      @id @default(cuid())
+  channel               ChannelType @unique
+  channelName           String      // 有赞平台 / 快手 / 小红书
+  orderFieldMap         Json        // 订单明细表头字段映射
+  fundFieldMap          Json        // 资金明细表头字段映射
+  settlementFieldMap    Json        // 结算明细表头字段映射
+  fundMatchKeyword      String      // 匹配货款收款时的资金分类关键字（如“订单入账”、“快手小店交易结算”）
+  diffTolerance         Decimal     @default(0.00) @db.Decimal(10, 4) // 差异容差（默认 0）
+  closedStatusKeywords  Json        // 判定订单关闭的状态关键词列表
+  remarkTemplates       Json        // SOP 备注打标模板
+  removeUnmatchedCarry  Boolean     @default(false) // 有赞规则⑤：上月备注非空且本月仍#N/A则直接清理
+  updatedAt             DateTime    @updatedAt
+}
+
+/// QQ 邮箱 IMAP 验证码接收配置
+model EmailOtpConfig {
+  id           String   @id @default("default")
+  imapHost     String   @default("imap.qq.com")
+  imapPort     Int      @default(993)
+  email        String
+  authCode     String   // QQ 邮箱 IMAP/POP3 授权码
+  subjectHints String   @default("验证码,短信,转发,有赞,快手,小红书")
+  lastTestedAt DateTime?
+  lastTestOk   Boolean  @default(false)
+  updatedAt    DateTime @updatedAt
+}
+
+/// 电商平台店铺登录账号配置（用于自动抓数）
+model PlatformAccount {
+  id        String      @id @default(cuid())
+  channel   ChannelType @unique
+  shopName  String
+  phone     String
+  loginType String      @default("SMS_CODE") // SMS_CODE / PASSWORD
+  loginUrl  String
+  enabled   Boolean     @default(true)
+  updatedAt DateTime    @updatedAt
+}
+
+/// 自动抓数任务执行记录
+model RpaFetchTask {
+  id             String      @id @default(cuid())
+  channel        ChannelType
+  period         String      // 核算月份 YYYY-MM
+  batchId        String?
+  status         String      @default("PENDING") // PENDING / RUNNING / WAITING_CAPTCHA / WAITING_SMS / SUCCESS / FAILED / CANCELLED
+  currentStep    String      @default("初始化任务")
+  logsJson       Json        @default("[]")
+  downloadedJson Json?       // 记录自动下载并入库的文件名与条数
+  errorMessage   String?
+  startedAt      DateTime    @default(now())
+  finishedAt     DateTime?
+  updatedAt      DateTime    @updatedAt
+
+  @@index([channel, period])
+}

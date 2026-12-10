@@ -1,0 +1,124 @@
+// 若依（RuoYi-Vue3）企业级中后台视觉规范：克制、对齐、高信息密度、零装饰冗余
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', Arial, sans-serif;
+  font-size: 14px;
+  color: #303133;
+  background-color: #f0f2f5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-container {
+  padding: 16px;
+  max-width: 1680px;
+  margin: 0 auto;
+}
+
+.ruoyi-card {
+  background: #ffffff;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  padding: 16px 20px;
+  margin-bottom: 14px;
+}
+
+.ruoyi-search-form {
+  background: #ffffff;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  padding: 16px 20px 2px;
+  margin-bottom: 14px;
+}
+
+.ruoyi-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ruoyi-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ruoyi-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ruoyi-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+.section-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #1f2d3d;
+  padding-left: 10px;
+  border-left: 3px solid #409eff;
+  margin: 0 0 14px 0;
+  line-height: 1.25;
+}
+
+.num-font {
+  font-variant-numeric: tabular-nums;
+  font-family: 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+.text-danger {
+  color: #f56c6c;
+  font-weight: 600;
+}
+
+.text-success {
+  color: #67c23a;
+  font-weight: 600;
+}
+
+.text-warning {
+  color: #e6a23c;
+  font-weight: 600;
+}
+
+.text-muted {
+  color: #909399;
+}
+
+.el-table {
+  --el-table-border-color: #ebeef5;
+  --el-table-header-bg-color: #f5f7fa;
+  font-size: 13px;
+}
+
+.el-table th.el-table__cell {
+  background-color: #f5f7fa !important;
+  color: #303133;
+  font-weight: 600;
+  padding: 9px 0;
+}
+
+.el-table td.el-table__cell {
+  padding: 8px 0;
+}
+
+.el-card {
+  border-color: #e4e7ed;
+}

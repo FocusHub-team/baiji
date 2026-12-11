@@ -3,11 +3,19 @@
     <div class="rpa-popup-bar">
       <div class="bar-left">
         <el-tag v-if="task" size="small" :type="task.status === 'WAITING_CAPTCHA' ? 'warning' : 'success'">
-          {{ task.status === 'WAITING_CAPTCHA' ? '等待滑块/人工操作' : task.status === 'SUCCESS' ? '已完成' : '执行中' }}
+          {{ task.status === 'WAITING_CAPTCHA' ? '自动求解未过（可人工兜底）' : task.status === 'SUCCESS' ? '已完成' : '执行中' }}
         </el-tag>
         <span class="step-text">{{ task?.currentStep || '正在连接实时画面...' }}</span>
       </div>
       <div class="bar-right">
+        <el-button
+          v-if="task && ['WAITING_CAPTCHA', 'WAITING_SMS'].includes(task.status)"
+          size="small"
+          type="warning"
+          @click="handleAutoSolve"
+        >
+          自动再过一次滑块
+        </el-button>
         <el-button
           v-if="task && ['WAITING_CAPTCHA', 'WAITING_SMS'].includes(task.status)"
           size="small"
@@ -41,7 +49,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { getRpaTask, interactRpaTask, resumeRpaTask } from '@/api/reconciliation';
+import { getRpaTask, interactRpaTask, resumeRpaTask, solveRpaTaskSlider } from '@/api/reconciliation';
 
 const route = useRoute();
 const taskId = String(route.params.taskId || '');
@@ -116,6 +124,14 @@ function onStreamError() {
 async function handleResume() {
   await resumeRpaTask(taskId);
   ElMessage.success('已通知后台继续自动执行');
+}
+
+// 让后台再自动识别 + 拖动一次（正常流程无需人工，这里只是兜底）
+async function handleAutoSolve() {
+  ElMessage.info('正在后台自动识别缺口并拖动...');
+  const res = await solveRpaTaskSlider(taskId);
+  if (res.data?.solved) ElMessage.success('滑块已全自动通过，后台继续执行');
+  else ElMessage.warning(res.message || '自动求解未通过，可人工拖一次');
 }
 
 function closeWindow() {

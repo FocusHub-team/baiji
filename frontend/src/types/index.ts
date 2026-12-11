@@ -79,6 +79,18 @@ export interface MonthlySummary {
   shippedUnpaidAmount: number | string;
   unshippedAmount: number | string;
   closedAmount: number | string;
+  /** 收款（毛口径）：净入账 + 平台技术服务费 + 达人/买手佣金 */
+  grossReceipt?: number | string;
+  /** 费用支出合计（含技术服务费/佣金/退款/其他资金支出） */
+  totalExpense?: number | string;
+  /** 调整后期末应收账款（当月发货未收款 + 上月未发货本月发货未收款） */
+  adjustedReceivable?: number | string;
+  /** 资金账户期末余额 */
+  closingCashBalance?: number | string | null;
+  openingReceivable?: number | string | null;
+  openingCashBalance?: number | string | null;
+  /** 期初来源：MANUAL / PREV_SUMMARY / CARRY_IMPORT / NONE */
+  openingSource?: string | null;
   fundPivotJson: FundPivotRow[];
   reconPivotJson: ReconPivotRow[];
 }

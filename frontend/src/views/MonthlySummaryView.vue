@@ -61,6 +61,25 @@
             >
               保存期初调账
             </el-button>
+            <el-button
+              type="warning"
+              plain
+              :loading="importingCarry"
+              :disabled="batchInfo.status === 'ARCHIVED'"
+              @click="pickCarryOverFile"
+            >
+              导入上月结转底表
+            </el-button>
+            <input
+              ref="carryFileRef"
+              type="file"
+              accept=".xlsx,.xls"
+              style="display: none"
+              @change="onCarryFileChange"
+            />
+            <el-tag size="small" type="info" style="margin-left: 8px">
+              期初来源：{{ openingSourceLabel }}
+            </el-tag>
             <el-tag v-if="batchInfo.status === 'ARCHIVED'" size="small" type="info" style="margin-left: 8px">
               已归档锁定
             </el-tag>
@@ -160,6 +179,7 @@ import {
   adjustMonthlySummary,
   getMonthlySummary,
   getSummaryExportUrl,
+  importCarryOverWorkbook,
   listBatches,
 } from '@/api/reconciliation';
 import { CHANNEL_MAP, type AccountingBatch, type ChannelCode, type MonthlySummary } from '@/types';
@@ -170,6 +190,8 @@ const selectedBatchId = ref('');
 const batchInfo = ref<any>({});
 const summary = ref<MonthlySummary | null>(null);
 const savingAdjust = ref(false);
+const importingCarry = ref(false);
+const carryFileRef = ref<HTMLInputElement | null>(null);
 const adjustForm = reactive<{ openingReceivable: number | undefined; openingCashBalance: number | undefined }>({
   openingReceivable: undefined,
   openingCashBalance: undefined,
@@ -232,10 +254,19 @@ const summaryPlateRows = computed(() => {
       : []),
     {
       section: '收款板块',
+      item: isYz ? '收款合计（订单入账货款）' : '收款合计（毛额：净入账 + 平台费 + 佣金）',
+      amount: (s as any).grossReceipt ?? s.totalMatchedReceipt,
+      highlightClass: 'text-success',
+      source: isYz
+        ? '资金明细「订单入账」收入合计，与人工版 105,634.73 口径一致'
+        : '人工财务口径：结算实际入账 + 技术服务费/平台佣金 + 达人/买手佣金，费用在支出侧分项列示',
+    },
+    {
+      section: '收款板块',
       item: '匹配到账收款总额（本账期订单）',
       amount: s.totalMatchedReceipt,
       highlightClass: '',
-      source: '按订单号关联资金明细入账汇总',
+      source: '按订单号关联资金明细入账汇总（净额）',
     },
     {
       section: '费用支出板块',
@@ -263,6 +294,27 @@ const summaryPlateRows = computed(() => {
       source: isYz ? '来自【资金明细】透视汇总（类型：退款）' : '来自结算明细关联退款',
     },
     {
+      section: '费用支出板块',
+      item: '费用支出合计（含佣金与退货包运费）',
+      amount: (s as any).totalExpense ?? 0,
+      highlightClass: '',
+      source: '平台费 + 达人/买手佣金 + 退款 + 退货包运费等服务扣款，与汇总表「支出合计」一致',
+    },
+    {
+      section: '期末结余',
+      item: '调整后期末应收账款余额',
+      amount: (s as any).adjustedReceivable ?? s.shippedUnpaidAmount,
+      highlightClass: 'text-warning',
+      source: '当月发货未收款 + 上月未发货本月发货未收款（SOP 汇总表 C39）',
+    },
+    {
+      section: '期末结余',
+      item: '资金账户期末余额（期内变动）',
+      amount: (s as any).closingCashBalance ?? 0,
+      highlightClass: 'text-success',
+      source: '期初资金 + 收款毛额 - 费用支出合计（SOP 汇总表 C36）',
+    },
+    {
       section: '异常核对',
       item: '未平差异净额',
       amount: s.totalDiffAmount,
@@ -270,6 +322,17 @@ const summaryPlateRows = computed(() => {
       source: '收款不一致订单净差异，需人工复核',
     },
   ];
+});
+
+const openingSourceLabel = computed(() => {
+  const map: Record<string, string> = {
+    MANUAL: '人工填写',
+    PREV_SUMMARY: '上月汇总继承',
+    CARRY_IMPORT: '上月结转底表导入',
+    NONE: '未设置（无上月数据）',
+  };
+  const key = String((summary.value as any)?.openingSource || 'NONE');
+  return map[key] || key;
 });
 
 async function loadBatches() {
@@ -315,6 +378,27 @@ async function saveAdjust() {
 function exportExcel() {
   if (!selectedBatchId.value) return;
   window.open(getSummaryExportUrl(selectedBatchId.value), '_blank');
+}
+
+function pickCarryOverFile() {
+  carryFileRef.value?.click();
+}
+
+async function onCarryFileChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || !selectedBatchId.value) return;
+  importingCarry.value = true;
+  try {
+    const res = await importCarryOverWorkbook(selectedBatchId.value, file);
+    ElMessage.success(res.message);
+    await loadSummary();
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.message || err?.message || '导入失败');
+  } finally {
+    importingCarry.value = false;
+  }
 }
 
 onMounted(async () => {

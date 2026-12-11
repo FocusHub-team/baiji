@@ -54,6 +54,10 @@ summaryRouter.patch('/:batchId/adjust', async (ctx) => {
     data: {
       ...(openingReceivable !== undefined ? { openingReceivable } : {}),
       ...(openingCashBalance !== undefined ? { openingCashBalance } : {}),
+      // 人工填过就以人工为准，下次重新勾稽不会被上月继承覆盖
+      ...(openingReceivable !== undefined || openingCashBalance !== undefined
+        ? { openingSource: 'MANUAL' }
+        : {}),
     },
   });
 

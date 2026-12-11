@@ -60,6 +60,34 @@ function cleanString(val: unknown): string {
   return String(val).replace(/^['`\t]+/, '').trim();
 }
 
+const ORDER_NO_SEPARATOR = /[\s'`"“”|]/g;
+
+/**
+ * 订单号归一化：去掉空白/引号、展开科学计数法、统一大写。
+ *
+ * 小红书结算明细里订单号常被 Excel 存成数字（`8.07854330568492E+17`），
+ * 与订单明细里的字符串订单号拼不上，会造成「佣金漏匹配 → 虚假费用差异」。
+ */
+export function normalizeOrderNo(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  let text: string;
+
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    text = Number.isInteger(raw) ? BigInt(raw).toString() : String(raw);
+  } else {
+    text = cleanString(raw).replace(ORDER_NO_SEPARATOR, '');
+    // 1.2345678901234568E+17 / 1.23e17 这类科学计数法还原成整数串
+    if (/^\d+(\.\d+)?[eE]\+?\d+$/.test(text)) {
+      const num = Number(text);
+      if (Number.isFinite(num)) text = BigInt(Math.round(num)).toString();
+    }
+    // 数值型但带小数点（Excel 把它当数字写成了 807854330568489600.0）
+    if (/^\d+\.0+$/.test(text)) text = text.replace(/\.0+$/, '');
+  }
+
+  return text.toUpperCase();
+}
+
 function pickField(row: Record<string, any>, candidates: string[]): unknown {
   const keys = Object.keys(row);
   // 1. 精确匹配
@@ -291,6 +319,22 @@ export function parseFundRows(
       }
     } else if (netAmount === 0 && (incomeAmount !== 0 || expenseAmount !== 0)) {
       netAmount = round2(incomeAmount - Math.abs(expenseAmount));
+    }
+
+    // 快手「退货包运费服务扣款」修复：
+    // 导出表里账务方向常常仍写「收入」，但业务类型是「资金扣减」、描述里带「扣款/扣费」，
+    // 这类流水必须落到支出侧，否则会被算进收款合计并把资金期末余额抬高。
+    const descAll = `${cleanString(fundType)} ${cleanString(description)}`;
+    const looksLikeDeduction =
+      /(扣款|扣费|扣减|资金扣减)/.test(descAll) && !/(退款|返还|退回|退款成功)/.test(descAll);
+    if (looksLikeDeduction && incomeAmount > 0) {
+      expenseAmount = round2(Math.max(expenseAmount, incomeAmount));
+      incomeAmount = 0;
+      netAmount = round2(-expenseAmount);
+    } else if (netAmount < 0) {
+      // 发生额为负的一律按支出处理，收入清零
+      expenseAmount = round2(Math.max(expenseAmount, Math.abs(netAmount)));
+      incomeAmount = 0;
     }
 
     if (!orderNo && !fundType && !description && incomeAmount === 0 && expenseAmount === 0 && netAmount === 0) {

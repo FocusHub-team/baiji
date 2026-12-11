@@ -184,8 +184,13 @@ model MonthlySummary {
   shippedUnpaidAmount Decimal         @default(0) @db.Decimal(14, 2) // 本月已发货未收款金额
   unshippedAmount     Decimal         @default(0) @db.Decimal(14, 2) // 本月未发货金额
   closedAmount        Decimal         @default(0) @db.Decimal(14, 2) // 本月订单关闭金额
+  grossReceipt        Decimal         @default(0) @db.Decimal(14, 2) // 收款（毛口径）：净入账 + 平台技术服务费 + 达人/买手佣金
+  totalExpense        Decimal         @default(0) @db.Decimal(14, 2) // 费用支出合计（含技术服务费/佣金/退款/其他资金支出）
+  adjustedReceivable  Decimal         @default(0) @db.Decimal(14, 2) // 调整后期末应收账款（当月发货未收款 + 上月未发货本月发货未收款）
+  closingCashBalance  Decimal?        @db.Decimal(14, 2) // 资金账户期末余额（期初 + 收款 - 支出）
   openingReceivable   Decimal?        @db.Decimal(14, 2) // 手工/结转期初应收账款余额
   openingCashBalance  Decimal?        @db.Decimal(14, 2) // 手工/反推资金账户期初余额
+  openingSource       String?         // 期初来源：MANUAL / PREV_SUMMARY / CARRY_IMPORT
   fundPivotJson       Json            // 资金明细透视汇总
   reconPivotJson      Json            // 发货v收款透视汇总
   updatedAt           DateTime        @updatedAt

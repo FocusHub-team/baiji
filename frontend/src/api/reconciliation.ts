@@ -57,6 +57,27 @@ export function loadBatchDemoData(batchId: string) {
   return request.post(`/batches/${batchId}/load-demo`) as Promise<{ message: string }>;
 }
 
+// 导入上月对账底表：读「汇总」得期初余额，读「发货v收款」得未结清订单结转池
+export function importCarryOverWorkbook(batchId: string, file: File, originPeriod?: string) {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (originPeriod) formData.append('originPeriod', originPeriod);
+  return request.post(`/batches/${batchId}/carry-over-import`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  }) as Promise<{
+    data: {
+      period: string;
+      originPeriod: string;
+      openingReceivable: number | null;
+      openingCashBalance: number | null;
+      carryOverCount: number;
+      carryOverAmount: number;
+      notes: string[];
+    };
+    message: string;
+  }>;
+}
+
 export function runBatchReconcile(batchId: string) {
   return request.post(`/batches/${batchId}/reconcile`) as Promise<{ data: any; message: string }>;
 }
@@ -214,6 +235,14 @@ export function interactRpaTask(
 export function fetchOtpForRpaTask(taskId: string) {
   return request.post(`/rpa/tasks/${taskId}/fetch-otp`) as Promise<{
     data: { code: string; subject: string };
+    message: string;
+  }>;
+}
+
+// 手动触发一次「全自动过滑块」（正常流程无需调用，异常时兜底）
+export function solveRpaTaskSlider(taskId: string) {
+  return request.post(`/rpa/tasks/${taskId}/solve-slider`) as Promise<{
+    data: { solved: boolean; note: string; attempts: number };
     message: string;
   }>;
 }

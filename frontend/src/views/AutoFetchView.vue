@@ -42,7 +42,7 @@
             :closable="false"
             show-icon
             style="margin-bottom: 14px"
-            title="全自动静默运行：点击启动后后端将按 SOP 自动静默执行「登录 → QQ邮箱收码 → 导出全部报表 → 自动解压/解密入库 → 三单自动勾稽」并实时推进进度条；仅在遇到滑块/安全验证时，网页会自动弹出可操作画面交由你拖一下滑块，通过后继续自动跑完并汇报结果。"
+            title="全自动静默运行：点击启动后后端将按 SOP 自动静默执行「登录 → QQ邮箱收码 → 滑块自动通过 → 导出全部报表 → 自动解压/解密入库 → 三单自动勾稽」并实时推进进度条；滑块由后端自动识别缺口并回放真人轨迹拖动通过，无需人工；只有自动求解连续失败时才会弹出可操作窗口让你补一次。"
           />
 
           <el-table :data="tasks" border stripe style="width: 100%">
@@ -230,12 +230,21 @@
           style="margin-bottom: 12px"
           :title="
             activeTask.currentStep?.includes('滑块')
-              ? '已弹出独立桌面 Chrome 浏览器窗口：请直接在该原生 Chrome 窗口中拖动滑块完成验证，通过后系统会自动收码并跑完后续 SOP！'
+              ? '滑块默认已由后台全自动识别缺口 + 真人轨迹拖动通过；当前这一轮自动求解未过（多数是缺口识别置信度不足）。可点「自动再过一次滑块」，仍不行再在弹出的独立窗口里人工补一次。'
               : `${activeTask.currentStep || '等待人工协助'} — 如已完成窗口内操作，可点击下方「继续自动执行」。`
           "
         />
 
         <div class="drawer-actions">
+          <el-button
+            v-if="activeTask.status === 'WAITING_CAPTCHA'"
+            size="small"
+            type="warning"
+            :loading="solvingSlider"
+            @click="handleAutoSolveSlider(activeTask.id)"
+          >
+            自动再过一次滑块
+          </el-button>
           <el-button
             v-if="['WAITING_SMS', 'WAITING_CAPTCHA'].includes(activeTask.status)"
             size="small"
@@ -332,6 +341,7 @@ import {
   resumeRpaTask,
   saveEmailOtpConfig,
   savePlatformAccount,
+  solveRpaTaskSlider,
   startRpaFetch,
   testEmailOtpConfig,
 } from '@/api/reconciliation';
@@ -372,6 +382,7 @@ const typeText = ref('');
 const fetchingOtp = ref(false);
 const reconcilingNow = ref(false);
 const resumingTask = ref(false);
+const solvingSlider = ref(false);
 let dragStart: { x: number; y: number } | null = null;
 let dragPoints: Array<{ x: number; y: number }> = [];
 let lastMoveTime = 0;
@@ -383,7 +394,7 @@ function taskStatusLabel(status: string) {
     PENDING: '排队中',
     RUNNING: '执行中',
     WAITING_SMS: '等待收码',
-    WAITING_CAPTCHA: '等待人工验证',
+    WAITING_CAPTCHA: '滑块自动重试中',
     SUCCESS: '已完成',
     FAILED: '失败',
     CANCELLED: '已停止',
@@ -450,10 +461,11 @@ async function loadTasks() {
     autoPoppedTaskIds.add(`${needCaptcha.id}:${needCaptcha.currentStep || ''}`);
     openRpaPopupWindow(needCaptcha.id);
     ElNotification({
-      title: `${CHANNEL_MAP[needCaptcha.channel as ChannelCode]} 需要人工验证`,
-      message: '已自动弹出独立操作窗口（如被浏览器拦截，请点击列表中「弹出操作窗口」），拖动滑块后将自动关闭并继续跑完 SOP。',
+      title: `${CHANNEL_MAP[needCaptcha.channel as ChannelCode]} 滑块自动求解未通过`,
+      message:
+        '后台已自动重试多轮仍未通过，已弹出独立操作窗口作为兜底：如被拦截请点列表中「弹出操作窗口」，人工拖一次后系统会立即自动继续跑完 SOP。也可先在日志抽屉点「自动再过一次滑块」。',
       type: 'warning',
-      duration: 10000,
+      duration: 12000,
     });
   }
 
@@ -503,7 +515,7 @@ async function handleStartFetch() {
   starting.value = true;
   try {
     await startRpaFetch({ ...fetchForm });
-    ElMessage.success('已启动后台全自动抓数，请查看下方实时进度条（如遇滑块将自动弹出验证窗口）');
+    ElMessage.success('已启动后台全自动抓数，请查看下方实时进度条（滑块由后台自动识别并通过）');
     await loadTasks();
   } finally {
     starting.value = false;
@@ -676,6 +688,20 @@ async function handleResumeTask(taskId: string) {
     setTimeout(refreshScreenNow, 400);
   } finally {
     resumingTask.value = false;
+  }
+}
+
+// 立即让后台自动过一次滑块（默认全程自动，这里只是异常时的兜底按钮）
+async function handleAutoSolveSlider(taskId: string) {
+  solvingSlider.value = true;
+  try {
+    const res = await solveRpaTaskSlider(taskId);
+    if (res.data?.solved) ElMessage.success('滑块已全自动通过');
+    else ElMessage.warning(res.message || '自动求解未通过，可人工补一次');
+    await loadTasks();
+    setTimeout(refreshScreenNow, 400);
+  } finally {
+    solvingSlider.value = false;
   }
 }
 

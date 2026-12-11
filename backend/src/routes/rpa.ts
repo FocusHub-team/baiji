@@ -5,6 +5,7 @@ import { testImapConnection } from '../services/imapOtpService';
 import {
   cancelRpaFetchTask,
   createTaskMjpegStream,
+  debugRpaTaskSlider,
   fetchAndFillOtpForTask,
   getTaskProgress,
   getTaskScreenshot,
@@ -12,6 +13,7 @@ import {
   navigateTaskToPreset,
   reconcileBatchById,
   resumeRpaFetchTask,
+  solveRpaTaskSlider,
   startRpaFetchTask,
 } from '../services/rpaFetcherService';
 
@@ -235,6 +237,28 @@ rpaRouter.get('/tasks/:id/stream', async (ctx) => {
 rpaRouter.post('/tasks/:id/interact', async (ctx) => {
   const result = await interactWithTaskPage(ctx.params.id, ctx.request.body as any);
   ctx.body = { code: 200, data: result };
+});
+
+// 现场诊断滑块（返回元素/取图/各判据分数，图片落盘到 backend/.rpa-debug）
+rpaRouter.get('/tasks/:id/slider-debug', async (ctx) => {
+  try {
+    const data = await debugRpaTaskSlider(ctx.params.id);
+    ctx.body = { code: 200, data };
+  } catch (error: any) {
+    ctx.status = 400;
+    ctx.body = { code: 400, message: error?.message || '滑块诊断失败' };
+  }
+});
+
+// 立即让后台自动过一次滑块（正常流程无需调用，出现异常时可手动触发）
+rpaRouter.post('/tasks/:id/solve-slider', async (ctx) => {
+  try {
+    const result = await solveRpaTaskSlider(ctx.params.id);
+    ctx.body = { code: 200, data: result, message: result.note };
+  } catch (error: any) {
+    ctx.status = 400;
+    ctx.body = { code: 400, message: error?.message || '滑块自动求解失败' };
+  }
 });
 
 // 一键从 QQ 邮箱提取最新验证码并填入当前页面

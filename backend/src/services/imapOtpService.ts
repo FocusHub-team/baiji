@@ -155,6 +155,9 @@ export async function pollLatestVerificationCode(
     timeoutMs?: number;
     pollIntervalMs?: number;
     onPoll?: (attempt: number) => void;
+    /** 必须命中的词（任一即可）。取「文件提取码」时传 ['提取码']，
+     *  避免把同一平台的登录短信验证码当成文件密码（曾导致解密失败 "The password is incorrect"）。 */
+    mustInclude?: string[];
   }
 ): Promise<{ code: string; subject: string; snippet: string; date: string }> {
   const timeoutMs = options.timeoutMs ?? 90_000;
@@ -209,6 +212,12 @@ export async function pollLatestVerificationCode(
             // 严格按平台关键字过滤，杜绝多平台同时发码或拼多多/抖店等其他平台短信串码
             if (!keywordMatched) continue;
 
+            // 再按「必须命中的词」过滤：取文件提取码时要求邮件里真的出现「提取码」
+            if (options.mustInclude && options.mustInclude.length > 0) {
+              const hit = options.mustInclude.some((kw) => combined.includes(kw));
+              if (!hit) continue;
+            }
+
             candidates.push({
               ts: msgDate.getTime(),
               code,
@@ -246,5 +255,5 @@ export async function pollLatestVerificationCode(
     await new Promise((r) => setTimeout(r, pollIntervalMs));
   }
 
-  throw new Error('等待 QQ 邮箱转发验证码超时（90秒），请确认手机短信转发服务正常工作');
+  throw new Error(`等待 QQ 邮箱转发验证码超时（${Math.round(timeoutMs / 1000)}秒），请确认手机短信转发服务正常工作`);
 }

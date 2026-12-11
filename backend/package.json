@@ -9,7 +9,8 @@
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
     "prisma:seed": "tsx prisma/seed.ts",
-    "test": "tsx --test src/__tests__/reconciliationEngine.test.ts"
+    "test": "tsx --test src/__tests__/reconciliationEngine.test.ts src/__tests__/sopFixes.test.ts src/__tests__/sliderSolver.test.ts",
+    "slider:selftest": "tsx scripts/slider-selftest.ts"
   },
   "dependencies": {
     "@koa/cors": "^5.0.0",

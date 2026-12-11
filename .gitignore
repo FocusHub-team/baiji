@@ -25,3 +25,7 @@ pnpm-debug.log*
 Thumbs.db
 .vscode/
 .idea/
+
+# 滑块排查现场截图（背景/拼图/标注）
+backend/.rpa-debug/
+.rpa-debug/

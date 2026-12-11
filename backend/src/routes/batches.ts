@@ -9,7 +9,8 @@ import {
   parseSettlementRows,
   readTableBuffer,
 } from '../services/fileParser';
-import { runReconciliationEngine } from '../services/reconciliationEngine';
+import { reconcileBatch } from '../services/reconcileService';
+import { importCarryOverWorkbook } from '../services/carryOverImportService';
 import { buildSampleDataset, generateSampleExcelBuffer } from '../services/sampleGenerator';
 
 export const batchesRouter = new Router({ prefix: '/api/batches' });
@@ -120,8 +121,7 @@ batchesRouter.post('/:id/unarchive', async (ctx) => {
 });
 
 // 上传原始账单文件（订单明细 / 资金明细 / 结算明细）
-batchesRouter.post('/:id/upload', async (ctx) => {
-  const { id } = ctx.params;
+batchesRouter.post('/:id/upload', async (ctx) => {  const { id } = ctx.params;
   const batch = await prisma.accountingBatch.findUnique({ where: { id } });
   if (!batch) {
     ctx.status = 404;
@@ -233,6 +233,41 @@ batchesRouter.post('/:id/upload', async (ctx) => {
     }),
   ]);
   ctx.body = { code: 200, data: { count: parsed.length, fileName: extractedName }, message: `成功导入 ${parsed.length} 条结算明细` };
+});
+
+// 导入上月对账底表（汇总 → 期初余额；发货v收款 → 未结清订单结转池）
+batchesRouter.post('/:id/carry-over-import', async (ctx) => {
+  const { id } = ctx.params;
+  const batch = await prisma.accountingBatch.findUnique({ where: { id } });
+  if (!batch) {
+    ctx.status = 404;
+    ctx.body = { code: 404, message: '账期不存在' };
+    return;
+  }
+
+  const files = ctx.request.files as Record<string, any> | undefined;
+  const uploaded = files?.file;
+  const fileObj = Array.isArray(uploaded) ? uploaded[0] : uploaded;
+  if (!fileObj) {
+    ctx.status = 400;
+    ctx.body = { code: 400, message: '请上传上月导出的对账工作簿（.xlsx）' };
+    return;
+  }
+
+  const body = (ctx.request.body || {}) as { originPeriod?: string };
+  const buffer = fs.readFileSync(fileObj.filepath);
+  const result = await importCarryOverWorkbook(id, buffer, {
+    originPeriod: body.originPeriod,
+    fileName: fileObj.originalFilename,
+  });
+
+  ctx.body = {
+    code: 200,
+    data: result,
+    message: `已导入 ${result.originPeriod} 结转底表：未结清订单 ${result.carryOverCount} 笔（合计 ¥${result.carryOverAmount}），期初应收 ${
+      result.openingReceivable ?? '未识别'
+    }，期初资金 ${result.openingCashBalance ?? '未识别'}`,
+  };
 });
 
 // 一键加载演示测试数据（含三单 + 上月遗留订单池），方便零准备完整体验 SOP
@@ -424,185 +459,24 @@ batchesRouter.post('/:id/reconcile', async (ctx) => {
     return;
   }
 
-  const channel = batch.channel as ChannelCode;
-  const rule = await getChannelRule(channel);
-
-  // 读取该渠道早于当前账期的 OPEN 遗留订单池
-  const openCarryOvers = await prisma.carryOverOrder.findMany({
-    where: {
-      channel,
-      poolStatus: 'OPEN',
-      originPeriod: { lt: batch.period },
-    },
-  });
-
-  const result = runReconciliationEngine({
-    channel,
-    period: batch.period,
-    rule,
-    orders: batch.orders.map((o: any) => ({
-      orderNo: o.orderNo,
-      orderStatus: o.orderStatus,
-      orderCreatedAt: o.orderCreatedAt ?? undefined,
-      shippedAt: o.shippedAt ?? undefined,
-      completedAt: o.completedAt ?? undefined,
-      paidAmount: Number(o.paidAmount),
-      rawData: (o.rawData as any) || {},
-    })),
-    funds: batch.funds.map((f: any) => ({
-      orderNo: f.orderNo ?? undefined,
-      fundType: f.fundType,
-      description: f.description ?? undefined,
-      normalizedCategory: f.normalizedCategory,
-      incomeAmount: Number(f.incomeAmount),
-      expenseAmount: Number(f.expenseAmount),
-      netAmount: Number(f.netAmount),
-      bookedAt: f.bookedAt ?? undefined,
-      rawData: (f.rawData as any) || {},
-    })),
-    settlements: batch.settlements.map((s: any) => ({
-      orderNo: s.orderNo,
-      platformFee: Number(s.platformFee),
-      influencerFee: Number(s.influencerFee),
-      refundAmount: Number(s.refundAmount),
-      settlementAmount: Number(s.settlementAmount),
-      settledAt: s.settledAt ?? undefined,
-      rawData: (s.rawData as any) || {},
-    })),
-    carryOverOrders: openCarryOvers.map((co: any) => ({
-      originPeriod: co.originPeriod,
-      orderNo: co.orderNo,
-      orderStatus: co.orderStatus,
-      orderCreatedAt: co.orderCreatedAt,
-      shippedAt: co.shippedAt,
-      completedAt: co.completedAt,
-      orderAmount: Number(co.orderAmount),
-      lastRemark: co.lastRemark,
-    })),
-  });
-
-  await prisma.$transaction(async (tx: any) => {
-    await tx.reconciliationItem.deleteMany({ where: { batchId: id } });
-
-    if (result.items.length > 0) {
-      await tx.reconciliationItem.createMany({
-        data: result.items.map((item) => ({
-          batchId: id,
-          channel,
-          sourcePeriod: item.sourcePeriod,
-          prevRemark: item.prevRemark,
-          orderNo: item.orderNo,
-          orderStatus: item.orderStatus,
-          orderCreatedAt: item.orderCreatedAt,
-          shippedAt: item.shippedAt,
-          completedAt: item.completedAt,
-          orderAmount: item.orderAmount,
-          matchedReceipt: item.matchedReceipt,
-          rawDiff: item.rawDiff,
-          platformFee: item.platformFee,
-          influencerFee: item.influencerFee,
-          refundAmount: item.refundAmount,
-          feeDiff: item.feeDiff,
-          statusCategory: item.statusCategory,
-          remark: item.remark,
-          isCarryOver: item.isCarryOver,
-        })),
-      });
-    }
-
-    await tx.monthlySummary.upsert({
-      where: { batchId: id },
-      update: {
-        totalOrderAmount: result.summary.totalOrderAmount,
-        confirmedRevenue: result.summary.confirmedRevenue,
-        totalMatchedReceipt: result.summary.totalMatchedReceipt,
-        totalPlatformFee: result.summary.totalPlatformFee,
-        totalInfluencerFee: result.summary.totalInfluencerFee,
-        totalRefundAmount: result.summary.totalRefundAmount,
-        totalDiffAmount: result.summary.totalDiffAmount,
-        shippedUnpaidAmount: result.summary.shippedUnpaidAmount,
-        unshippedAmount: result.summary.unshippedAmount,
-        closedAmount: result.summary.closedAmount,
-        fundPivotJson: result.summary.fundPivot as any,
-        reconPivotJson: result.summary.reconPivot as any,
-      },
-      create: {
-        batchId: id,
-        channel,
-        period: batch.period,
-        totalOrderAmount: result.summary.totalOrderAmount,
-        confirmedRevenue: result.summary.confirmedRevenue,
-        totalMatchedReceipt: result.summary.totalMatchedReceipt,
-        totalPlatformFee: result.summary.totalPlatformFee,
-        totalInfluencerFee: result.summary.totalInfluencerFee,
-        totalRefundAmount: result.summary.totalRefundAmount,
-        totalDiffAmount: result.summary.totalDiffAmount,
-        shippedUnpaidAmount: result.summary.shippedUnpaidAmount,
-        unshippedAmount: result.summary.unshippedAmount,
-        closedAmount: result.summary.closedAmount,
-        fundPivotJson: result.summary.fundPivot as any,
-        reconPivotJson: result.summary.reconPivot as any,
-      },
-    });
-
-    // 更新跨月遗留池：已闭环核销
-    if (result.resolvedCarryOverOrderNos.length > 0) {
-      await tx.carryOverOrder.updateMany({
-        where: { channel, orderNo: { in: result.resolvedCarryOverOrderNos } },
-        data: { poolStatus: 'RESOLVED', resolvedPeriod: batch.period, lastPeriod: batch.period },
-      });
-    }
-    // 更新跨月遗留池：按有赞规则⑤清理
-    if (result.removedCarryOverOrderNos.length > 0) {
-      await tx.carryOverOrder.updateMany({
-        where: { channel, orderNo: { in: result.removedCarryOverOrderNos } },
-        data: { poolStatus: 'REMOVED', resolvedPeriod: batch.period, lastPeriod: batch.period },
-      });
-    }
-    // 写入新的未收款/未发货遗留订单
-    for (const up of result.nextCarryOverUpserts) {
-      await tx.carryOverOrder.upsert({
-        where: { channel_orderNo: { channel, orderNo: up.orderNo } },
-        update: {
-          lastPeriod: batch.period,
-          orderStatus: up.orderStatus,
-          shippedAt: up.shippedAt,
-          completedAt: up.completedAt,
-          lastRemark: up.lastRemark,
-          poolStatus: 'OPEN',
-        },
-        create: {
-          channel,
-          originPeriod: up.originPeriod,
-          lastPeriod: batch.period,
-          orderNo: up.orderNo,
-          orderStatus: up.orderStatus,
-          orderCreatedAt: up.orderCreatedAt,
-          shippedAt: up.shippedAt,
-          completedAt: up.completedAt,
-          orderAmount: up.orderAmount,
-          lastRemark: up.lastRemark,
-          poolStatus: 'OPEN',
-        },
-      });
-    }
-
-    await tx.accountingBatch.update({
-      where: { id },
-      data: {
-        status: 'RECONCILED',
-        carryOverInCount: openCarryOvers.length,
-        reconciledAt: new Date(),
-      },
-    });
-  });
+  const outcome = await reconcileBatch(id);
 
   ctx.body = {
     code: 200,
     data: {
-      totalItems: result.items.length,
-      carryOverInCount: openCarryOvers.length,
-      summary: result.summary,
+      totalItems: outcome.totalItems,
+      carryOverInCount: outcome.carryOverInCount,
+      confirmedRevenue: outcome.confirmedRevenue,
+      totalDiffAmount: outcome.totalDiffAmount,
+      grossReceipt: outcome.grossReceipt,
+      totalExpense: outcome.totalExpense,
+      adjustedReceivable: outcome.adjustedReceivable,
+      openingReceivable: outcome.openingReceivable,
+      openingCashBalance: outcome.openingCashBalance,
+      closingCashBalance: outcome.closingCashBalance,
+      openingSource: outcome.openingSource,
+      itemsMissingFees: outcome.itemsMissingFees,
+      cashCheck: outcome.cashCheck,
     },
     message: '三单自动勾稽完成',
   };

@@ -66,7 +66,7 @@ test('快手 SOP 勾稽：资金前缀过滤 + 结算单技术服务费/达人�
 
   // 上月遗留 KS202609270001: 300 - 264 - 15 - 21 - 0 = 0
   assert.equal(byOrder.get('KS202609270001')?.statusCategory, 'MATCHED');
-  assert.equal(byOrder.get('KS202609270001')?.remark, '9月发货收款一致-费用差异');
+  assert.equal(byOrder.get('KS202609270001')?.remark, '9月发货10月收款一致-费用差异');
 
   // 本月 KS202610040001: 500 - 440 - 25 - 35 = 0
   assert.equal(byOrder.get('KS202610040001')?.statusCategory, 'MATCHED');
@@ -103,7 +103,7 @@ test('小红书 SOP 勾稽：金额清洗 + 平台佣金/买手佣金费用差�
 
   // P202609290001: 360 - 306 = 54; 54 + (-18) + (-36) = 0
   assert.equal(byOrder.get('P202609290001')?.statusCategory, 'MATCHED');
-  assert.equal(byOrder.get('P202609290001')?.remark, '9月发货收款一致-费用差异');
+  assert.equal(byOrder.get('P202609290001')?.remark, '9月发货10月收款一致-费用差异');
 
   // P202610060001: 420 - 357 = 63; 63 + (-21) + (-42) = 0
   assert.equal(byOrder.get('P202610060001')?.statusCategory, 'MATCHED');

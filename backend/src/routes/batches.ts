@@ -10,7 +10,7 @@ import {
   readTableBuffer,
 } from '../services/fileParser';
 import { reconcileBatch } from '../services/reconcileService';
-import { importCarryOverWorkbook } from '../services/carryOverImportService';
+import { detectWorkbookPeriod, importCarryOverWorkbook, nextPeriod } from '../services/carryOverImportService';
 import { buildSampleDataset, generateSampleExcelBuffer } from '../services/sampleGenerator';
 
 export const batchesRouter = new Router({ prefix: '/api/batches' });
@@ -233,6 +233,67 @@ batchesRouter.post('/:id/upload', async (ctx) => {  const { id } = ctx.params;
     }),
   ]);
   ctx.body = { code: 200, data: { count: parsed.length, fileName: extractedName }, message: `成功导入 ${parsed.length} 条结算明细` };
+});
+
+// 按渠道+月份直接导入上月人工表（结转底表），账期不存在时自动创建，方便在自动抓数前预先导入上月人工表
+batchesRouter.post('/carry-over-import', async (ctx) => {
+  const body = (ctx.request.body || {}) as {
+    channel?: ChannelCode;
+    period?: string;
+    originPeriod?: string;
+  };
+  if (!body.channel || !body.period) {
+    ctx.status = 400;
+    ctx.body = { code: 400, message: '缺少渠道（channel）或目标核算月份（period）' };
+    return;
+  }
+
+  const files = ctx.request.files as Record<string, any> | undefined;
+  const uploaded = files?.file;
+  const fileObj = Array.isArray(uploaded) ? uploaded[0] : uploaded;
+  if (!fileObj) {
+    ctx.status = 400;
+    ctx.body = { code: 400, message: '请上传上月人工参考表（.xlsx）' };
+    return;
+  }
+
+  const buffer = fs.readFileSync(fileObj.filepath);
+  const fallbackYear = Number(String(body.period).split('-')[0]) || new Date().getFullYear();
+  const detectedPeriod = detectWorkbookPeriod(buffer, fileObj.originalFilename, fallbackYear);
+
+  // 智能防呆：若用户选了「2026-09」并上传「9月人工表」，说明用户想用 9月表做 10月(2026-10) 的期初结转底表，
+  // 自动将目标账期落到 2026-10（originPeriod = 2026-09），避免误写进 2026-09 导致 10月期初仍为 0！
+  let targetPeriod = body.period;
+  let originPeriod = body.originPeriod;
+  if (detectedPeriod && detectedPeriod === body.period) {
+    targetPeriod = nextPeriod(detectedPeriod);
+    originPeriod = detectedPeriod;
+  } else if (detectedPeriod && !originPeriod) {
+    originPeriod = detectedPeriod;
+  }
+
+  const batch = await prisma.accountingBatch.upsert({
+    where: { channel_period: { channel: body.channel, period: targetPeriod } },
+    update: {},
+    create: {
+      channel: body.channel,
+      period: targetPeriod,
+      title: `${targetPeriod} ${body.channel} 月度核算`,
+    },
+  });
+
+  const result = await importCarryOverWorkbook(batch.id, buffer, {
+    originPeriod,
+    fileName: fileObj.originalFilename,
+  });
+
+  ctx.body = {
+    code: 200,
+    data: result,
+    message: `已识别为 ${result.originPeriod} 人工表并写入 ${result.period} 期初：未结清订单 ${result.carryOverCount} 笔（合计 ¥${result.carryOverAmount}），期初应收 ${
+      result.openingReceivable ?? '未识别'
+    }，期初资金 ${result.openingCashBalance ?? '未识别'}`,
+  };
 });
 
 // 导入上月对账底表（汇总 → 期初余额；发货v收款 → 未结清订单结转池）

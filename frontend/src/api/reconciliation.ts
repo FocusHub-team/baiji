@@ -57,6 +57,31 @@ export function loadBatchDemoData(batchId: string) {
   return request.post(`/batches/${batchId}/load-demo`) as Promise<{ message: string }>;
 }
 
+// 按渠道+目标月份直接导入上月人工表（结转底表），账期未创建时自动创建
+export function importCarryOverByPeriod(channel: ChannelCode, period: string, file: File, originPeriod?: string) {
+  const formData = new FormData();
+  formData.append('channel', channel);
+  formData.append('period', period);
+  formData.append('file', file);
+  if (originPeriod) formData.append('originPeriod', originPeriod);
+  return request.post('/batches/carry-over-import', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  }) as Promise<{
+    data: {
+      batchId: string;
+      period: string;
+      originPeriod: string;
+      openingReceivable: number | null;
+      openingCashBalance: number | null;
+      carryOverCount: number;
+      carryOverAmount: number;
+      reconciled: boolean;
+      notes: string[];
+    };
+    message: string;
+  }>;
+}
+
 // 导入上月对账底表：读「汇总」得期初余额，读「发货v收款」得未结清订单结转池
 export function importCarryOverWorkbook(batchId: string, file: File, originPeriod?: string) {
   const formData = new FormData();

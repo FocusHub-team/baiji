@@ -11,15 +11,17 @@ import * as XLSX from 'xlsx';
 import { prisma } from '../lib/prisma';
 import { ChannelCode } from '../types/sop';
 import { round2 } from './fileParser';
-import { previousPeriod } from './reconcileService';
+import { previousPeriod, reconcileBatch } from './reconcileService';
 
 export interface CarryOverImportResult {
+  batchId: string;
   period: string;
   originPeriod: string;
   openingReceivable: number | null;
   openingCashBalance: number | null;
   carryOverCount: number;
   carryOverAmount: number;
+  reconciled: boolean;
   sheets: string[];
   notes: string[];
 }
@@ -61,6 +63,42 @@ function normalizeOrderNoLoose(value: unknown): string {
   return text.toUpperCase();
 }
 
+/** 下一个核算月份：2026-09 → 2026-10（跨年 2026-12 → 2027-01）。 */
+export function nextPeriod(period: string): string {
+  const [y, m] = period.split('-').map(Number);
+  if (!y || !m) return period;
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+}
+
+/** 从工作簿「汇总」表头或文件名识别该表所属月份（如 202609月有赞销售收入 → 2026-09）。 */
+export function detectWorkbookPeriod(buffer: Buffer, fileName?: string, fallbackYear?: number): string | null {
+  try {
+    const wb = XLSX.read(buffer, { type: 'buffer', cellDates: false, raw: false, sheetRows: 5 });
+    const sumName = wb.SheetNames.find((n) => n.includes('汇总'));
+    if (sumName) {
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[sumName], { header: 1, defval: '', raw: false });
+      for (const row of rows.slice(0, 3)) {
+        for (const cell of row || []) {
+          const text = cellText(cell);
+          const m = text.match(/(20\d{2})\s*[-/年]?\s*(0?[1-9]|1[0-2])\s*月?/);
+          if (m) return `${m[1]}-${String(Number(m[2])).padStart(2, '0')}`;
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  if (fileName) {
+    const full = fileName.match(/(20\d{2})\s*[-/年]?\s*(0?[1-9]|1[0-2])\s*月/);
+    if (full) return `${full[1]}-${String(Number(full[2])).padStart(2, '0')}`;
+    const monOnly = fileName.match(/(?:^|[^\d])(0?[1-9]|1[0-2])\s*月/);
+    if (monOnly && fallbackYear) {
+      return `${fallbackYear}-${String(Number(monOnly[1])).padStart(2, '0')}`;
+    }
+  }
+  return null;
+}
+
 export async function importCarryOverWorkbook(
   batchId: string,
   buffer: Buffer,
@@ -94,12 +132,17 @@ export async function importCarryOverWorkbook(
     notes.push('工作簿里没有「汇总」表，期初余额需要手工填写（本次只导入未结清订单）');
   }
 
-  // 2. 发货v收款 → 未结清订单
+  // 2. 发货v收款 → 未结清订单（严格对齐人工表 9→10→11 月结转规则）：
+  //    ① 只看当月「备注」列（绝不把「上月备注」混进来，否则上月已收款一致的订单会被误重复结转）；
+  //    ② 若存在「上月备注」且非空（已是两月前的旧单），不再二次结转；
+  //    ③ 只结转当月「备注」为「发货未收款 / 未发货」的未闭环订单（排除「收款一致 / 收款不一致 / 关闭」）。
   const reconSheetName = workbook.SheetNames.find((name) => name.includes('发货') || name.includes('收款'));
   const carryRows: Array<{
     orderNo: string;
     orderStatus: string;
+    orderCreatedAt: string | null;
     shippedAt: string | null;
+    completedAt: string | null;
     orderAmount: number;
     lastRemark: string;
   }> = [];
@@ -109,38 +152,55 @@ export async function importCarryOverWorkbook(
       defval: '',
       raw: false,
     });
+    const seenOrderNos = new Set<string>();
     for (const row of rows) {
-      const remarkValues = Object.entries(row)
-        .filter(([key]) => /备注/.test(key))
-        .map(([, value]) => cellText(value));
-      const remark = remarkValues.join(' ') || '';
-      if (!/未收款|未发货|发货未收/.test(remark)) continue;
+      const keys = Object.keys(row);
+      const prevRemarkKey = keys.find((k) => k.includes('上月备注'));
+      const curRemarkKey =
+        keys.find((k) => k.trim() === '备注') ||
+        keys.find((k) => k.includes('备注') && !k.includes('上月'));
+
+      const prevRemark = prevRemarkKey ? cellText(row[prevRemarkKey]) : '';
+      const curRemark = curRemarkKey ? cellText(row[curRemarkKey]) : '';
+
+      // 已有「上月备注」的旧遗留单不再带入下下个月
+      if (prevRemark) continue;
+      // 仅结转当月「发货未收款 / 未发货」的未闭环订单
+      if (!curRemark || !/未收款|未发货|发货未收/.test(curRemark)) continue;
+      if (/收款一致|收款不一致|关闭/.test(curRemark)) continue;
 
       const orderNo =
         normalizeOrderNoLoose(row['订单号']) ||
         normalizeOrderNoLoose(row['主订单号']) ||
         normalizeOrderNoLoose(row['业务单号']);
-      if (!orderNo) continue;
+      if (!orderNo || seenOrderNos.has(orderNo)) continue;
+      seenOrderNos.add(orderNo);
 
-      const amountKeys = ['实付金额', '订单实付金额', '实付款', '商家应收金额', '应收', '订单金额'];
+      const amountKeys = ['订单实付金额', '实付金额', '实付款', '商家应收金额', '应收', '订单金额'];
       let orderAmount = 0;
-      for (const key of Object.keys(row)) {
-        if (amountKeys.some((token) => key.includes(token))) {
-          orderAmount = parseMoneyLoose(row[key]);
+      for (const token of amountKeys) {
+        const matchedKey = keys.find((k) => k.includes(token) && !k.includes('求和项'));
+        if (matchedKey) {
+          orderAmount = parseMoneyLoose(row[matchedKey]);
           if (orderAmount !== 0) break;
         }
       }
-      if (orderAmount === 0) continue;
+
+      const createdAt = cellText(row['订单创建时间']) || cellText(row['下单时间']) || null;
+      const shippedAt = cellText(row['订单发货时间']) || cellText(row['发货时间']) || null;
+      const completedAt = cellText(row['交易成功时间']) || cellText(row['订单完成时间']) || null;
 
       carryRows.push({
         orderNo,
         orderStatus: cellText(row['订单状态']) || '已发货',
-        shippedAt: cellText(row['发货时间']) || cellText(row['订单发货时间']) || null,
+        orderCreatedAt: createdAt,
+        shippedAt,
+        completedAt,
         orderAmount,
-        lastRemark: remark.split(/\s{2,}/).filter(Boolean).pop() || remark,
+        lastRemark: curRemark,
       });
     }
-    notes.push(`从「${reconSheetName}」识别到 ${carryRows.length} 笔未结清订单`);
+    notes.push(`从「${reconSheetName}」识别到 ${carryRows.length} 笔未结清订单（已严格过滤已收款及旧结转行）`);
   } else {
     notes.push('工作簿里没有「发货v收款」表，未导入遗留订单');
   }
@@ -148,13 +208,23 @@ export async function importCarryOverWorkbook(
   const carryOverAmount = round2(carryRows.reduce((acc, row) => acc + row.orderAmount, 0));
 
   await prisma.$transaction(async (tx) => {
+    // 导入人工上月结转底表时，清空该渠道早于本账期的旧 OPEN 遗留池，完全以人工底表为准
+    if (reconSheetName) {
+      await tx.carryOverOrder.deleteMany({
+        where: { channel, originPeriod: { lt: batch.period }, poolStatus: 'OPEN' },
+      });
+    }
+
     for (const row of carryRows) {
       await tx.carryOverOrder.upsert({
         where: { channel_orderNo: { channel, orderNo: row.orderNo } },
         update: {
+          originPeriod,
           lastPeriod: originPeriod,
           orderStatus: row.orderStatus,
+          orderCreatedAt: row.orderCreatedAt,
           shippedAt: row.shippedAt,
+          completedAt: row.completedAt,
           orderAmount: row.orderAmount,
           lastRemark: row.lastRemark,
           poolStatus: 'OPEN',
@@ -165,9 +235,9 @@ export async function importCarryOverWorkbook(
           lastPeriod: originPeriod,
           orderNo: row.orderNo,
           orderStatus: row.orderStatus,
-          orderCreatedAt: null,
+          orderCreatedAt: row.orderCreatedAt,
           shippedAt: row.shippedAt,
-          completedAt: null,
+          completedAt: row.completedAt,
           orderAmount: row.orderAmount,
           lastRemark: row.lastRemark,
           poolStatus: 'OPEN',
@@ -200,13 +270,27 @@ export async function importCarryOverWorkbook(
     }
   });
 
+  // 若本账期已经导入/抓好了订单与资金流水，则自动重跑勾稽让发货v收款「上月备注」和汇总「期初应收」立刻生效
+  let reconciled = false;
+  const counts = await prisma.accountingBatch.findUnique({
+    where: { id: batchId },
+    select: { _count: { select: { orders: true, funds: true } } },
+  });
+  if (counts && counts._count.orders > 0 && counts._count.funds > 0) {
+    await reconcileBatch(batchId);
+    reconciled = true;
+    notes.push('本账期已有订单与资金明细，已自动重新执行三单勾稽并更新汇总');
+  }
+
   return {
+    batchId,
     period: batch.period,
     originPeriod,
     openingReceivable,
     openingCashBalance,
     carryOverCount: carryRows.length,
     carryOverAmount,
+    reconciled,
     sheets: workbook.SheetNames,
     notes,
   };

@@ -81,9 +81,14 @@ export async function reconcileBatch(batchId: string): Promise<ReconcileOutcome>
   const channel = batch.channel as ChannelCode;
   const rule = await getChannelRule(channel);
 
-  // 该渠道早于当前账期的 OPEN 遗留订单池
+  // 该渠道早于当前账期的遗留订单池：包含 OPEN 以及「被本账期自身闭环/清理过」的历史结转单，
+  // 确保同一账期重复抓数/重复勾稽时完全幂等，不会丢失上月人工表导入的「上月备注」分组。
   const openCarryOvers = await prisma.carryOverOrder.findMany({
-    where: { channel, poolStatus: 'OPEN', originPeriod: { lt: batch.period } },
+    where: {
+      channel,
+      originPeriod: { lt: batch.period },
+      OR: [{ poolStatus: 'OPEN' }, { resolvedPeriod: batch.period }],
+    },
   });
 
   // 从历史账期（如 10 月）的 OrderRecord 表中回填「本月有回款/结算、但不在本月订单导出里」的跨月订单，
@@ -307,6 +312,9 @@ export async function reconcileBatch(batchId: string): Promise<ReconcileOutcome>
       });
     }
     for (const up of result.nextCarryOverUpserts) {
+      // 对于早于本期的旧结转单（如 9月单在 10月收款不一致），保留其原始「上月备注」不覆写，
+      // 防止重复勾稽本期时把「上月备注」污染成「10月收款不一致」。
+      const isFromEarlierPeriod = up.originPeriod < batch.period;
       await tx.carryOverOrder.upsert({
         where: { channel_orderNo: { channel, orderNo: up.orderNo } },
         update: {
@@ -314,7 +322,7 @@ export async function reconcileBatch(batchId: string): Promise<ReconcileOutcome>
           orderStatus: up.orderStatus,
           shippedAt: up.shippedAt,
           completedAt: up.completedAt,
-          lastRemark: up.lastRemark,
+          ...(isFromEarlierPeriod ? {} : { lastRemark: up.lastRemark }),
           poolStatus: 'OPEN',
         },
         create: {

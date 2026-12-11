@@ -1061,37 +1061,78 @@ export async function exportBatchWorkbook(batchId: string): Promise<{
     wsRecon.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 10 } };
 
     if (reconPivot.length > 0) {
-      wsRecon.getColumn(12).width = 18;
+      // 严格对齐有赞人工表《发货v收款》右侧透视格式（L~O 共 4 列，无「笔数」列，按「上月备注」分组展示，本账期归为「(空白)」）
+      wsRecon.getColumn(12).width = 20;
       wsRecon.getColumn(13).width = 24;
-      wsRecon.getColumn(14).width = 10;
+      wsRecon.getColumn(14).width = 20;
       wsRecon.getColumn(15).width = 18;
-      wsRecon.getColumn(16).width = 18;
-      ['上月备注', '备注', '笔数', '求和项:订单实付金额', '求和项:匹配收款'].forEach((h, i) => {
+      ['上月备注', '备注', '求和项:订单实付金额', '求和项:匹配收款'].forEach((h, i) => {
         const c = wsRecon.getRow(1).getCell(12 + i);
         c.value = h;
-        c.alignment = { horizontal: 'center', vertical: 'middle' };
+        c.alignment = { horizontal: i < 2 ? 'left' : 'right', vertical: 'middle' };
         stylePivotCell(c, true);
       });
-      reconPivot.forEach((rp, idx) => {
+
+      // 分组排序：有「上月备注」的组在前（按组名排序），无「上月备注」的当前月组「(空白)」在后；组内按备注名排序
+      const sortedYouzanPivot = [...reconPivot].sort((a, b) => {
+        const ga = a.subKey || '';
+        const gb = b.subKey || '';
+        if (Boolean(ga) !== Boolean(gb)) return ga ? -1 : 1;
+        if (ga !== gb) return ga.localeCompare(gb, 'zh-CN');
+        return a.key.localeCompare(b.key, 'zh-CN');
+      });
+
+      let lastGroupLabel: string | null = null;
+      sortedYouzanPivot.forEach((rp, idx) => {
         const r = wsRecon.getRow(2 + idx);
-        [rp.subKey || '', rp.key, rp.count, rp.orderAmount, rp.matchedReceipt].forEach((v, i) => {
-          const c = r.getCell(12 + i);
-          c.value = v;
-          if (i >= 3) c.numFmt = '0.00';
-          stylePivotCell(c, false);
+        const groupLabel = rp.subKey ? rp.subKey : '(空白)';
+        const isNewGroup = groupLabel !== lastGroupLabel;
+        lastGroupLabel = groupLabel;
+
+        const c12 = r.getCell(12);
+        const c13 = r.getCell(13);
+        const c14 = r.getCell(14);
+        const c15 = r.getCell(15);
+
+        c12.value = isNewGroup ? groupLabel : '';
+        c13.value = rp.key;
+        c14.value = Number(rp.orderAmount);
+        c15.value = Number(rp.matchedReceipt) !== 0 ? Number(rp.matchedReceipt) : '';
+
+        c12.alignment = { horizontal: 'left', vertical: 'middle' };
+        c13.alignment = { horizontal: 'left', vertical: 'middle' };
+        c14.alignment = { horizontal: 'right', vertical: 'middle' };
+        c15.alignment = { horizontal: 'right', vertical: 'middle' };
+        c14.numFmt = '0.##';
+        if (c15.value !== '') c15.numFmt = '0.##';
+
+        [c12, c13, c14, c15].forEach((cell) => {
+          cell.font = { size: 10, name: '宋体' };
+          if (isNewGroup) {
+            cell.border = { top: { style: 'thin', color: { argb: 'FF9BC2E6' } } };
+          }
         });
       });
-      const totalRowIdx = 2 + reconPivot.length;
+
+      const totalRowIdx = 2 + sortedYouzanPivot.length;
       const tr = wsRecon.getRow(totalRowIdx);
       const lastDataRow = Math.max(2, totalRowIdx - 1);
       tr.getCell(12).value = '总计';
+      tr.getCell(12).alignment = { horizontal: 'left', vertical: 'middle' };
       tr.getCell(13).value = '';
-      tr.getCell(14).value = { formula: `SUM(N2:N${lastDataRow})`, result: reconPivot.reduce((a, b) => a + b.count, 0) };
-      tr.getCell(15).value = { formula: `SUM(O2:O${lastDataRow})`, result: round2(reconPivot.reduce((a, b) => a + b.orderAmount, 0)) };
-      tr.getCell(16).value = { formula: `SUM(P2:P${lastDataRow})`, result: round2(reconPivot.reduce((a, b) => a + b.matchedReceipt, 0)) };
-      tr.getCell(15).numFmt = '0.00';
-      tr.getCell(16).numFmt = '0.00';
-      for (let i = 0; i < 5; i++) stylePivotCell(tr.getCell(12 + i), true);
+      tr.getCell(14).value = {
+        formula: `SUM(N2:N${lastDataRow})`,
+        result: round2(sortedYouzanPivot.reduce((a, b) => a + Number(b.orderAmount), 0)),
+      };
+      tr.getCell(15).value = {
+        formula: `SUM(O2:O${lastDataRow})`,
+        result: round2(sortedYouzanPivot.reduce((a, b) => a + Number(b.matchedReceipt), 0)),
+      };
+      tr.getCell(14).numFmt = '0.##';
+      tr.getCell(15).numFmt = '0.##';
+      tr.getCell(14).alignment = { horizontal: 'right', vertical: 'middle' };
+      tr.getCell(15).alignment = { horizontal: 'right', vertical: 'middle' };
+      for (let i = 0; i < 4; i++) stylePivotCell(tr.getCell(12 + i), true);
     }
   } else if (batch.channel === 'XIAOHONGSHU') {
     // 严格 1:1 还原小红书 SOP 步骤6~13《发货v收款》：

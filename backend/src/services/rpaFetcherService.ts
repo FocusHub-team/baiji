@@ -173,6 +173,23 @@ async function importDownloadedFileToBatch(
   const headers = rows.length > 0 ? Object.keys(rows[0]) : [];
   const fileType = classifyFileType(extractedName, headers);
 
+  // 有赞订单明细月份校验：防止导出记录页误点到上月历史报表（如把 11 月的 2446 条订单误当 12 月入库导致 12 月订单明细为空）
+  if (channel === 'YOUZAN' && fileType === 'ORDER') {
+    const batchRow = await prisma.accountingBatch.findUnique({ where: { id: batchId } });
+    const period = batchRow?.period;
+    if (period && rows.length > 0) {
+      const createdKey = headers.find((h) => /订单创建时间|下单时间/.test(h));
+      if (createdKey) {
+        const inPeriod = rows.filter((r) => String(r[createdKey] || '').includes(period)).length;
+        if (inPeriod / rows.length < 0.5) {
+          throw new Error(
+            `有赞订单明细月份不符：仅 ${inPeriod}/${rows.length} 条订单属于 ${period}，已拒收（避免抓错月份）`
+          );
+        }
+      }
+    }
+  }
+
   // 有赞资金账单月份校验（第三版曾误下载 10 月对账单，导致 11 月订单收款全不中）：
   // ① 文件名里的「YYYY年MM月DD日」必须落在本账期；② 超过一半流水的入账时间不在本账期 → 拒收。
   if (channel === 'YOUZAN' && fileType === 'FUND') {
@@ -1129,9 +1146,12 @@ async function runChannelAutoExports(params: {
         await page.waitForTimeout(3500);
         await dismissYouzanGuides();
 
-        // 优先查找匹配当前账期 startDate（如 2026-11-01）的卡片里的“下载自定义报表：订单维度”按钮
+        // 严格匹配「下单时间：startDate」（避免 11月报表的结束时间/导出时间含 2026-12-01 而误点到上月历史报表）
+        const orderStartRe = new RegExp(`下单时间[：:\\s]*${startDate}`);
         const findMatchingDownloadBtn = async () => {
-          const dlButtons = page.getByText('下载自定义报表');
+          const dlButtons = page.locator(
+            'a:has-text("下载自定义报表"), button:has-text("下载自定义报表"), a:has-text("下载订单报表"), button:has-text("下载订单报表"), a:has-text("下载报表"), button:has-text("下载报表")'
+          );
           const cnt = await dlButtons.count().catch(() => 0);
           for (let i = 0; i < cnt; i++) {
             const btn = dlButtons.nth(i);
@@ -1146,25 +1166,23 @@ async function runChannelAutoExports(params: {
                 return el.parentElement?.innerText || '';
               })
               .catch(() => '');
-            if (ancestorText.includes(startDate)) {
+            if (orderStartRe.test(ancestorText)) {
               return btn;
             }
-          }
-          if (cnt > 0 && (await dlButtons.first().isVisible({ timeout: 500 }).catch(() => false))) {
-            return dlButtons.first();
           }
           return null;
         };
 
-        let targetBtn = await findMatchingDownloadBtn();
-        if (!targetBtn) {
-          const fallback = await findFirstVisible(page, [
-            'button:has-text("下载报表")',
-            'a:has-text("下载报表")',
-            'a:text-is("下载")',
-            'button:text-is("下载")',
-          ]);
-          targetBtn = fallback?.loc || null;
+        // 轮询等待目标月份（下单时间以 startDate 开头）的导出卡片生成就绪（最多 36 秒），绝不误点上月旧报表
+        let targetBtn = null;
+        for (let waitIdx = 0; waitIdx < 12; waitIdx++) {
+          targetBtn = await findMatchingDownloadBtn();
+          if (targetBtn) break;
+          await page.waitForTimeout(3000);
+          if (waitIdx === 3 || waitIdx === 7) {
+            await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+            await page.waitForTimeout(2000);
+          }
         }
         if (!targetBtn) {
           await appendTaskLog(taskId, '未在有赞导出记录页找到“下载自定义报表”按钮，跳过直接继续对账单...');
@@ -1282,41 +1300,51 @@ async function runChannelAutoExports(params: {
       };
 
       // 先检查导出列表是否已有该月份最新生成的订单维度报表，有则直接触发下载；否则先去订单页发起导出
+      // 注意：① 必须精确匹配「下单时间：startDate」（避免 11月报表的结束时间/导出时间含 2026-12-01 而误判）；
+      //      ② 若目标账期是当前自然月（尚未封账，每天都有新订单），始终重新导出最新报表，不复用历史旧导出！
+      const nowObj = new Date();
+      const currentCalendarPeriod = `${nowObj.getFullYear()}-${String(nowObj.getMonth() + 1).padStart(2, '0')}`;
+      const isCurrentInProgressMonth = period === currentCalendarPeriod;
       let hasExistingForPeriod = false;
-      if (meta.orderExportListUrl) {
+      if (meta.orderExportListUrl && !isCurrentInProgressMonth) {
         await page.goto(meta.orderExportListUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
         await page.waitForTimeout(3000);
         const bodyTxt = await page.evaluate(() => document.body.innerText).catch(() => '');
-        hasExistingForPeriod = bodyTxt.includes(startDate) && bodyTxt.includes('下载自定义报表');
+        const strictStartRe = new RegExp(`下单时间[：:\\s]*${startDate}`);
+        hasExistingForPeriod = strictStartRe.test(bodyTxt) && bodyTxt.includes('下载自定义报表');
       }
 
       if (!hasExistingForPeriod) {
-        await page.goto(meta.orderUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
-        await page.waitForTimeout(3000);
+        // 直接通过 URL Hash 参数精确传入 start_time / end_time，彻底绕开有赞 Zent 日期框 .fill() 失效导致报「请选择起止时间」的问题
+        const exactOrderUrl = `${meta.orderUrl}#/?buy_way=all&cc_identity_status=all&end_time=${encodeURIComponent(endDt)}&express_type=all&feedback=all&marketing_channel=all&order=desc&order_label=outer_transaction_number&order_label_v2=aggregateSearchText&orderby=book_time&p=1&page_size=20&start_time=${encodeURIComponent(startDt)}&state=all&states=all&sub_shop_kdt_id=0&timeType=book_time&type=all`;
+        if (page.url().includes('/trade/order/index')) {
+          await page.goto('about:blank').catch(() => {});
+        }
+        await page.goto(exactOrderUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+        await page.waitForTimeout(3500);
         if (page.url().includes('/shop-list')) {
           await ensureYouzanShopEntered(page, taskId, shopName);
-          await page.goto(meta.orderUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
-          await page.waitForTimeout(3000);
+          await page.goto(exactOrderUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+          await page.waitForTimeout(3500);
         }
-        await tryFillDateRange(page, startDt, endDt);
+        await dismissYouzanGuides();
         const filterBtn = await findFirstVisible(page, ['button:has-text("筛选")', 'button:has-text("查询")']);
         if (filterBtn) {
           await filterBtn.loc.click({ force: true }).catch(() => {});
-          await page.waitForTimeout(2000);
+          await page.waitForTimeout(2500);
         }
         const exportBtn = await findFirstVisible(page, ['button:has-text("导出")', 'span:has-text("导出")']);
         if (exportBtn) {
           await exportBtn.loc.click({ force: true }).catch(() => {});
-          await page.waitForTimeout(1500);
-          const jstTpl = await findFirstVisible(page, ['text=聚水潭导入订单模板', 'text=聚水潭']);
-          if (jstTpl) {
-            await jstTpl.loc.click({ force: true }).catch(() => {});
-            await page.waitForTimeout(600);
-          }
-          const confirmBtn = await findFirstVisible(page, ['button:has-text("确认导出")', 'button:has-text("确定")']);
+          await page.waitForTimeout(2000);
+          const confirmBtn = await findFirstVisible(page, [
+            '.zent-dialog-r button:has-text("确认导出")',
+            'button:has-text("确认导出")',
+            'button:has-text("确定")',
+          ]);
           if (confirmBtn) {
             await confirmBtn.loc.click({ force: true }).catch(() => {});
-            await page.waitForTimeout(8000);
+            await page.waitForTimeout(6000);
           }
         }
       } else {
@@ -2309,6 +2337,23 @@ async function ensurePreviousPeriodReady(
   phone: string
 ): Promise<void> {
   try {
+    // 若当前账期已通过人工上传「上月结转底表」（openingSource = CARRY_IMPORT），直接尊重人工底表，
+    // 不再去自动补抓/重算上月，避免覆盖人工表的期初应收和上月备注遗留订单池。
+    const curBatch = await prisma.accountingBatch.findUnique({
+      where: { channel_period: { channel, period } },
+      include: { monthlySummary: true },
+    });
+    if (curBatch?.monthlySummary?.openingSource === 'CARRY_IMPORT') {
+      await appendTaskLog(
+        taskId,
+        `检测到本期（${period}）已导入上月人工结转底表（期初应收 ¥${Number(
+          curBatch.monthlySummary.openingReceivable ?? 0
+        ).toFixed(2)}），跳过上月自动补抓，直接使用人工底表承接期初与上月备注`,
+        { progress: 12 }
+      );
+      return;
+    }
+
     const [y, m] = period.split('-').map(Number);
     const prevPeriod = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
     const prevBatch = await prisma.accountingBatch.findUnique({

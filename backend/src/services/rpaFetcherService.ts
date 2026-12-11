@@ -923,77 +923,137 @@ async function performSmsLoginIfNeeded(
   }
 
   if (clickedSend) {
-    try {
-      const otp = await pollLatestVerificationCode(imapConfig, {
-        platformKeywords: meta.keywords,
-        sinceDate: triggerTime,
-        timeoutMs: 120_000,
-        pollIntervalMs: 3_000,
-      });
+    const MAX_OTP_RETRIES = 5;
+    let otp: { code: string; subject: string } | null = null;
+    let curTriggerTime = triggerTime;
+    let lastOtpErr = '';
 
-      await appendTaskLog(
-        taskId,
-        `已从 QQ 邮箱精准提取【${meta.keywords[0]}】验证码：${otp.code}（${otp.subject}），正在自动填入登录...`,
-        { status: 'RUNNING', currentStep: '自动回填验证码并登录', progress: 26 }
-      );
-
-      const codeFound = await findFirstVisible(page, [
-        'input[placeholder*="短信验证码"]',
-        'input[placeholder*="验证码"]',
-        'input[name*="code"]',
-        'input[maxlength="6"]',
-      ]);
-      if (codeFound) {
-        await codeFound.loc.click({ timeout: 3000 }).catch(() => {});
-        await codeFound.loc.fill(otp.code, { timeout: 5000 }).catch(() => {});
-        await page.waitForTimeout(400);
-      }
-
-      // 再次确认协议复选框已勾选（部分平台输入验证码后才出现或需重新勾选）
-      const postCbs = page.locator('input[type="checkbox"]');
-      const postCbCnt = await postCbs.count().catch(() => 0);
-      if (postCbCnt > 0) {
-        const box = postCbs.nth(postCbCnt - 1);
-        if (!(await box.isChecked().catch(() => false))) {
-          await box.click({ force: true, timeout: 2000 }).catch(() => {});
+    for (let otpTry = 1; otpTry <= MAX_OTP_RETRIES; otpTry++) {
+      if (cancelledTasks.has(taskId)) throw new Error('任务已被用户取消');
+      if (otpTry > 1) {
+        await appendTaskLog(
+          taskId,
+          `第 ${otpTry - 1}/${MAX_OTP_RETRIES} 次收取【${meta.keywords[0]}】短信验证码超时，正在重新点击获取验证码（第 ${otpTry}/${MAX_OTP_RETRIES} 次）...`,
+          {
+            status: 'WAITING_SMS',
+            currentStep: `收码超时，重新获取验证码（第 ${otpTry}/${MAX_OTP_RETRIES} 次）`,
+            progress: 22,
+          }
+        );
+        const resendSelectors = [
+          'button:has-text("重新发送")',
+          'button:has-text("重新获取")',
+          'span:has-text("重新发送")',
+          'span:has-text("重新获取")',
+          'button:has-text("获取验证码")',
+          'button:has-text("发送验证码")',
+          'button:has-text("获取短信验证码")',
+          'span:has-text("获取验证码")',
+          'span:has-text("发送验证码")',
+          'a:has-text("重新获取")',
+          'a:has-text("重新发送")',
+        ];
+        // 等待倒计时结束、按钮可点击（最多等 15 秒）
+        let resendBtn = null;
+        for (let w = 0; w < 10; w++) {
+          resendBtn = await findFirstVisible(page, resendSelectors);
+          if (resendBtn) {
+            const disabled = await resendBtn.loc.isDisabled().catch(() => false);
+            if (!disabled) break;
+          }
+          await page.waitForTimeout(1500);
+        }
+        curTriggerTime = new Date();
+        if (resendBtn) {
+          await resendBtn.loc.click({ force: true, timeout: 5000 }).catch(() => {});
+          await page.waitForTimeout(1500);
+          if (await sliderChallengePresent(page)) {
+            await autoSolveSlider(page, taskId, { attempts: 3, rounds: 2 });
+            await page.waitForTimeout(1000);
+          }
         }
       }
 
-      // 精确匹配底部提交按钮，绝不误点顶部“短信登录/验证码登录”标签
-      const loginBtnFound = await findFirstVisible(page, [
-        'button:has-text("快手商家账号登录")',
-        'text=快手商家账号登录',
-        'button[type="submit"]',
-        'button:text-is("登录")',
-        'button:text-is("登 录")',
-        'button:has-text("立即登录")',
-        'button:has-text("登录/注册")',
-        'button:has-text("确认登录")',
-        'button:has-text("登录"):not(:has-text("短信")):not(:has-text("账号")):not(:has-text("密码")):not(:has-text("扫码"))',
-        'div:text-is("登录")',
-        'span:text-is("登录")',
-      ]);
-      if (loginBtnFound) {
-        await loginBtnFound.loc.click({ force: true, timeout: 5000 }).catch(() => {});
-      } else {
-        await page.keyboard.press('Enter').catch(() => {});
+      try {
+        otp = await pollLatestVerificationCode(imapConfig, {
+          platformKeywords: meta.keywords,
+          sinceDate: curTriggerTime,
+          timeoutMs: 65_000,
+          pollIntervalMs: 3_000,
+        });
+        if (otp) break;
+      } catch (err: any) {
+        lastOtpErr = err?.message || '收码超时';
       }
-      await page.waitForTimeout(3000);
-      // 部分平台（如快手）点击登录后若弹出协议确认弹窗（“同意并登录”/“确定”），自动点掉
-      const agreeConfirm = await findFirstVisible(page, [
-        'button:has-text("同意并登录")',
-        'button:has-text("同意")',
-      ]);
-      if (agreeConfirm) {
-        await agreeConfirm.loc.click({ force: true, timeout: 3000 }).catch(() => {});
-        await page.waitForTimeout(2000);
+    }
+
+    if (!otp) {
+      const errMsg = `收取【${meta.keywords[0]}】登录短信验证码连续 ${MAX_OTP_RETRIES} 次超时（${lastOtpErr || 'QQ 邮箱未收到转发短信'}），请检查手机短信转发服务是否正常`;
+      await appendTaskLog(taskId, errMsg, {
+        status: 'FAILED',
+        currentStep: `登录收码超时（已重试 ${MAX_OTP_RETRIES} 次）`,
+        errorMessage: errMsg,
+        progress: 22,
+      });
+      throw new Error(errMsg);
+    }
+
+    await appendTaskLog(
+      taskId,
+      `已从 QQ 邮箱精准提取【${meta.keywords[0]}】验证码：${otp.code}（${otp.subject}），正在自动填入登录...`,
+      { status: 'RUNNING', currentStep: '自动回填验证码并登录', progress: 26 }
+    );
+
+    const codeFound = await findFirstVisible(page, [
+      'input[placeholder*="短信验证码"]',
+      'input[placeholder*="验证码"]',
+      'input[name*="code"]',
+      'input[maxlength="6"]',
+    ]);
+    if (codeFound) {
+      await codeFound.loc.click({ timeout: 3000 }).catch(() => {});
+      await codeFound.loc.fill(otp.code, { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(400);
+    }
+
+    // 再次确认协议复选框已勾选（部分平台输入验证码后才出现或需重新勾选）
+    const postCbs = page.locator('input[type="checkbox"]');
+    const postCbCnt = await postCbs.count().catch(() => 0);
+    if (postCbCnt > 0) {
+      const box = postCbs.nth(postCbCnt - 1);
+      if (!(await box.isChecked().catch(() => false))) {
+        await box.click({ force: true, timeout: 2000 }).catch(() => {});
       }
-    } catch (err: any) {
-      await appendTaskLog(
-        taskId,
-        `自动收码超时（${err.message}），请在弹出的可视化页面手动完成登录。`,
-        { status: 'WAITING_CAPTCHA', currentStep: '等待人工完成登录', progress: 22 }
-      );
+    }
+
+    // 精确匹配底部提交按钮，绝不误点顶部“短信登录/验证码登录”标签
+    const loginBtnFound = await findFirstVisible(page, [
+      'button:has-text("快手商家账号登录")',
+      'text=快手商家账号登录',
+      'button[type="submit"]',
+      'button:text-is("登录")',
+      'button:text-is("登 录")',
+      'button:has-text("立即登录")',
+      'button:has-text("登录/注册")',
+      'button:has-text("确认登录")',
+      'button:has-text("登录"):not(:has-text("短信")):not(:has-text("账号")):not(:has-text("密码")):not(:has-text("扫码"))',
+      'div:text-is("登录")',
+      'span:text-is("登录")',
+    ]);
+    if (loginBtnFound) {
+      await loginBtnFound.loc.click({ force: true, timeout: 5000 }).catch(() => {});
+    } else {
+      await page.keyboard.press('Enter').catch(() => {});
+    }
+    await page.waitForTimeout(3000);
+    // 部分平台（如快手）点击登录后若弹出协议确认弹窗（“同意并登录”/“确定”），自动点掉
+    const agreeConfirm = await findFirstVisible(page, [
+      'button:has-text("同意并登录")',
+      'button:has-text("同意")',
+    ]);
+    if (agreeConfirm) {
+      await agreeConfirm.loc.click({ force: true, timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(2000);
     }
   }
 

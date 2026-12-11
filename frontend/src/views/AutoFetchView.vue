@@ -482,7 +482,7 @@ function taskStatusLabel(status: string) {
     PENDING: '排队中',
     RUNNING: '执行中',
     WAITING_SMS: '等待收码',
-    WAITING_CAPTCHA: '滑块自动重试中',
+    WAITING_CAPTCHA: '等待人工验证',
     SUCCESS: '已完成',
     FAILED: '失败',
     CANCELLED: '已停止',

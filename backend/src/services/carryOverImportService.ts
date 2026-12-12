@@ -80,7 +80,7 @@ export function detectWorkbookPeriod(buffer: Buffer, fileName?: string, fallback
       for (const row of rows.slice(0, 3)) {
         for (const cell of row || []) {
           const text = cellText(cell);
-          const m = text.match(/(20\d{2})\s*[-/年]?\s*(0?[1-9]|1[0-2])\s*月?/);
+          const m = text.match(/(20\d{2})\s*[-/年]?\s*(1[0-2]|0?[1-9])(?!\d)\s*月?/);
           if (m) return `${m[1]}-${String(Number(m[2])).padStart(2, '0')}`;
         }
       }
@@ -89,9 +89,9 @@ export function detectWorkbookPeriod(buffer: Buffer, fileName?: string, fallback
     // ignore
   }
   if (fileName) {
-    const full = fileName.match(/(20\d{2})\s*[-/年]?\s*(0?[1-9]|1[0-2])\s*月/);
+    const full = fileName.match(/(20\d{2})\s*[-/年]?\s*(1[0-2]|0?[1-9])(?!\d)\s*月/);
     if (full) return `${full[1]}-${String(Number(full[2])).padStart(2, '0')}`;
-    const monOnly = fileName.match(/(?:^|[^\d])(0?[1-9]|1[0-2])\s*月/);
+    const monOnly = fileName.match(/(?:^|[^\d])(1[0-2]|0?[1-9])(?!\d)\s*月/);
     if (monOnly && fallbackYear) {
       return `${fallbackYear}-${String(Number(monOnly[1])).padStart(2, '0')}`;
     }
@@ -152,9 +152,11 @@ export async function importCarryOverWorkbook(
       defval: '',
       raw: false,
     });
+    const originMonth = Number(originPeriod.split('-')[1]) || 0;
     const seenOrderNos = new Set<string>();
     for (const row of rows) {
       const keys = Object.keys(row);
+      const monthKey = keys.find((k) => k.trim() === '月份');
       const prevRemarkKey = keys.find((k) => k.includes('上月备注'));
       const curRemarkKey =
         keys.find((k) => k.trim() === '备注') ||
@@ -163,9 +165,18 @@ export async function importCarryOverWorkbook(
       const prevRemark = prevRemarkKey ? cellText(row[prevRemarkKey]) : '';
       const curRemark = curRemarkKey ? cellText(row[curRemarkKey]) : '';
 
-      // 已有「上月备注」的旧遗留单不再带入下下个月
+      // ① 有赞：已有「上月备注」的旧遗留单不再带入下下个月
       if (prevRemark) continue;
-      // 仅结转当月「发货未收款 / 未发货」的未闭环订单
+      // ② 快手/小红书：无「上月备注」列但有「月份」列，若行月份早于本人工表所属月份且备注未标为本月，则跳过两月前的旧行
+      if (monthKey && originMonth > 0) {
+        const mText = cellText(row[monthKey]);
+        const mMatch = mText.match(/(\d{1,2})\s*月/);
+        if (mMatch) {
+          const rowMonth = Number(mMatch[1]);
+          if (rowMonth !== originMonth && !curRemark.includes(`${originMonth}月`)) continue;
+        }
+      }
+      // ③ 仅结转当月「发货未收款 / 已发货未收款 / 未发货」的未闭环订单（排除「收款一致 / 收款不一致 / 关闭」）
       if (!curRemark || !/未收款|未发货|发货未收/.test(curRemark)) continue;
       if (/收款一致|收款不一致|关闭/.test(curRemark)) continue;
 

@@ -203,7 +203,7 @@ export async function reconcileBatch(batchId: string): Promise<ReconcileOutcome>
 
   if (pinned) {
     openingReceivable = manualReceivable ?? 0;
-    openingCashBalance = manualCash ?? 0;
+    openingCashBalance = manualCash ?? derivedCash ?? 0;
   } else {
     openingReceivable = prevSummary ? Number(prevSummary.adjustedReceivable) : manualReceivable ?? 0;
     if (derivedCash !== null) {

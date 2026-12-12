@@ -945,13 +945,19 @@ async function performSmsLoginIfNeeded(
           'button:has-text("重新获取")',
           'span:has-text("重新发送")',
           'span:has-text("重新获取")',
+          'div:has-text("重新发送"):not(:has(div))',
+          'div:has-text("重新获取"):not(:has(div))',
+          'a:has-text("重新获取")',
+          'a:has-text("重新发送")',
           'button:has-text("获取验证码")',
           'button:has-text("发送验证码")',
           'button:has-text("获取短信验证码")',
           'span:has-text("获取验证码")',
           'span:has-text("发送验证码")',
-          'a:has-text("重新获取")',
-          'a:has-text("重新发送")',
+          'div:has-text("获取验证码"):not(:has(div))',
+          'div:has-text("发送验证码"):not(:has(div))',
+          'a:has-text("获取验证码")',
+          'a:has-text("发送验证码")',
         ];
         // 等待倒计时结束、按钮可点击（最多等 15 秒）
         let resendBtn = null;
@@ -966,11 +972,14 @@ async function performSmsLoginIfNeeded(
         curTriggerTime = new Date();
         if (resendBtn) {
           await resendBtn.loc.click({ force: true, timeout: 5000 }).catch(() => {});
-          await page.waitForTimeout(1500);
-          if (await sliderChallengePresent(page)) {
+          await appendTaskLog(taskId, `已重新点击获取验证码按钮，等待短信/安全验证（第 ${otpTry}/${MAX_OTP_RETRIES} 次）...`);
+          await page.waitForTimeout(2000);
+          if ((await sliderChallengePresent(page)) || (await hasVisibleCaptcha(page))) {
             await autoSolveSlider(page, taskId, { attempts: 3, rounds: 2 });
-            await page.waitForTimeout(1000);
+            await page.waitForTimeout(1500);
           }
+        } else {
+          await appendTaskLog(taskId, `未定位到可点击的「获取验证码/重新发送」按钮（可能仍在倒计时），继续轮询 QQ 邮箱...`);
         }
       }
 
@@ -2202,21 +2211,22 @@ async function runChannelAutoExports(params: {
       }
     }
 
-    // 7. 打开「历史报表」轮询等待刚触发的 startDate~endDate 精确报表生成并下载（按行去重，避免重复点击同一旧文件）
+    // 7. 打开「历史报表」轮询等待刚触发的本账期（period）结算报表生成并下载
+    //    注意：必须按「结算时间区间（YYYY-MM-DD ~ YYYY-MM-DD）」严格匹配目标月份，
+    //    绝不能用 rowTxt.includes(`${period}-`)，否则在 12 月导出 11 月报表时，11 月报表的「导出时间 2026-12-11」会被误判成 12 月报表！
     const hist = await findFirstVisible(page, ['text=历史报表', 'button:has-text("历史报表")']);
     if (hist) {
       await hist.loc.click({ force: true }).catch(() => {});
       await page.waitForTimeout(3500);
       let chosenBtn: any = null;
-      let fallbackOrderBtn: any = null;
-      let latestUniqueOrderBtns: Array<{ btn: any; key: string }> = [];
-      for (let round = 0; round < 8; round++) {
+      let chosenRangeText = '';
+      let sampleRows: string[] = [];
+      for (let round = 0; round < 12; round++) {
         const dlLinks = page.locator('a:has-text("下载"), button:has-text("下载"), span:text-is("下载")');
         const dlCnt = await dlLinks.count().catch(() => 0);
-        let exactBtn: any = null;
-        let monthOnlyBtn: any = null;
-        const seenKeys = new Set<string>();
-        const roundOrderBtns: Array<{ btn: any; key: string }> = [];
+        let periodMatchBtn: any = null;
+        let periodMatchRange = '';
+        const roundSamples: string[] = [];
         for (let i = 0; i < Math.min(dlCnt, 15); i++) {
           const el = dlLinks.nth(i);
           if (!(await el.isVisible({ timeout: 400 }).catch(() => false))) continue;
@@ -2231,33 +2241,32 @@ async function runChannelAutoExports(params: {
               return '';
             })
             .catch(() => '');
+          const cleanTxt = rowTxt.replace(/\s+/g, ' ').trim();
+          if (i < 4 && cleanTxt) roundSamples.push(cleanTxt.slice(0, 140));
+
           const isOrderSettle =
-            (rowTxt.includes('订单货款-导出订单') || rowTxt.includes('结算订单明细')) &&
-            !rowTxt.includes('其他服务款');
-          if (isOrderSettle && rowTxt.includes('可下载')) {
-            const rowKey = rowTxt.replace(/\s+/g, ' ').trim();
-            if (!seenKeys.has(rowKey)) {
-              seenKeys.add(rowKey);
-              roundOrderBtns.push({ btn: el, key: rowKey });
-            }
-            if (!fallbackOrderBtn) fallbackOrderBtn = el;
-            const hasExactRange = rowTxt.includes(startDate) && rowTxt.includes(endDate);
-            if (!exactBtn && hasExactRange) {
-              exactBtn = el;
+            (cleanTxt.includes('订单货款-导出订单') || cleanTxt.includes('结算订单明细')) &&
+            !cleanTxt.includes('其他服务款');
+          if (!isOrderSettle || !cleanTxt.includes('可下载')) continue;
+
+          // 提取查询条件中的起止日期区间（兼容 2026-12-01 ~ 2026-12-31 以及当月截止到今天的 2026-12-01 ~ 2026-12-12）
+          const rangeMatch = cleanTxt.match(
+            /(20\d{2})[-/](\d{2})[-/](\d{2})(?:\s+\d{2}:\d{2}:\d{2})?\s*[~～至-]\s*(20\d{2})[-/](\d{2})[-/](\d{2})/
+          );
+          if (rangeMatch) {
+            const rStart = `${rangeMatch[1]}-${rangeMatch[2]}-${rangeMatch[3]}`;
+            const rEnd = `${rangeMatch[4]}-${rangeMatch[5]}-${rangeMatch[6]}`;
+            if (rStart.startsWith(period) && rEnd.startsWith(period)) {
+              periodMatchBtn = el;
+              periodMatchRange = `${rStart} ~ ${rEnd}`;
               break;
-            }
-            if (!monthOnlyBtn && rowTxt.includes(`${period}-`)) {
-              monthOnlyBtn = el;
             }
           }
         }
-        latestUniqueOrderBtns = roundOrderBtns;
-        if (exactBtn) {
-          chosenBtn = exactBtn;
-          break;
-        }
-        if (round === 7) {
-          chosenBtn = monthOnlyBtn || fallbackOrderBtn;
+        sampleRows = roundSamples;
+        if (periodMatchBtn) {
+          chosenBtn = periodMatchBtn;
+          chosenRangeText = periodMatchRange;
           break;
         }
         const refreshBtn = await findFirstVisible(page, ['button:has-text("刷新")', 'text=刷新']);
@@ -2268,26 +2277,15 @@ async function runChannelAutoExports(params: {
       if (chosenBtn) {
         await appendTaskLog(
           taskId,
-          `已匹配小红书【订单货款-导出订单（${startDate} ~ ${endDate}）】精确月份报表，正在下载入库...`
+          `已匹配小红书【订单货款-导出订单（${chosenRangeText || `${startDate} ~ ${endDate}`}）】精确月份报表，正在下载入库...`
         );
         await chosenBtn.click({ force: true }).catch(() => {});
         await page.waitForTimeout(5000);
-      } else if (latestUniqueOrderBtns.length > 0) {
-        const limit = Math.min(latestUniqueOrderBtns.length, 2);
+      } else {
         await appendTaskLog(
           taskId,
-          `未找到精确 ${startDate}~${endDate} 历史行，下载去重后的前 ${limit} 个候选结算报表合并入库...`
+          `未在小红书历史报表中找到 ${period} 结算明细（已跳过其他月份旧报表；当前顶部行：${sampleRows.slice(0, 2).join(' || ') || '无'}）`
         );
-        for (let i = 0; i < limit; i++) {
-          await latestUniqueOrderBtns[i].btn.click({ force: true }).catch(() => {});
-          await page.waitForTimeout(5000);
-        }
-      } else {
-        const xdl3 = await findFirstVisible(page, ['a:has-text("下载")', 'button:has-text("下载")', 'span:text-is("下载")']);
-        if (xdl3) {
-          await xdl3.loc.click({ force: true }).catch(() => {});
-          await page.waitForTimeout(5000);
-        }
       }
     }
   }

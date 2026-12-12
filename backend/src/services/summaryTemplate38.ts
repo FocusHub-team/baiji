@@ -134,10 +134,8 @@ export function writeSummary38(ws: ExcelJS.Worksheet, ctx: Summary38Context): vo
   }
   r(12, 2).value = '0010002|交易收入-订单收入';
   money(12, ctx.grossReceipt);
-  if (isKs) {
-    r(12, 4).value = '包含费用';
-    r(12, 4).font = { size: 10, name: '宋体' };
-  }
+  r(12, 4).value = isKs ? '包含费用' : '包含平台扣点';
+  r(12, 4).font = { size: 10, name: '宋体' };
 
   // 13 校验行：收款 - 技术服务费 - 达人佣金 = 到账（完全对齐人工版）
   const fee1 = ctx.expenseRows[0]?.value || 0;

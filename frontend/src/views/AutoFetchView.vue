@@ -329,17 +329,17 @@
       </template>
     </el-drawer>
 
-    <!-- 有赞抓数前确认弹窗：询问是否导入上月人工表（结转底表） -->
+    <!-- 抓数前确认弹窗：询问是否导入上月人工表（结转底表），支持有赞 / 快手 / 小红书 -->
     <el-dialog
-      v-model="youzanCarryDialogVisible"
-      :title="`有赞 ${fetchForm.period} 抓数前确认`"
+      v-model="carryDialogVisible"
+      :title="`${currentChannelName} ${fetchForm.period} 抓数前确认`"
       width="520px"
       :close-on-click-modal="false"
     >
       <div style="line-height: 1.7; color: #303133; margin-bottom: 14px">
-        是否需要先导入上月（<b>{{ prevPeriodLabel }}</b>）有赞人工参考表作为结转底表？
+        是否需要先导入上月（<b>{{ prevPeriodLabel }}</b>）{{ currentChannelName }}人工参考表作为结转底表？
         <div style="font-size: 12px; color: #606266; margin-top: 6px">
-          • 导入后将自动锁定本期《汇总》期初应收账款余额，并把上月未收款/未发货订单复制到本期《发货v收款》「上月备注」列，再立即开始自动抓数。<br />
+          • 导入后将自动锁定本期《汇总》期初应收账款余额与期初资金余额，并把上月未收款/未发货订单复制到本期《发货v收款》{{ carryColumnHint }}，再立即开始自动抓数。<br />
           • 若本期已导入过或只需按系统库内数据承接，可直接点「不需要，直接开始抓数」。
         </div>
       </div>
@@ -358,13 +358,13 @@
         <div style="padding: 12px 0">
           <div style="font-size: 14px; color: #409eff; font-weight: 500">点击选择或拖拽上月人工表（.xlsx）到此处</div>
           <div style="font-size: 12px; color: #909399; margin-top: 6px">
-            例如：101235-{{ Number(prevPeriodLabel.split('-')[1]) || '' }}月有赞资金明细.xlsx
+            例如：{{ carryFileHint }}
           </div>
         </div>
       </el-upload>
 
       <template #footer>
-        <el-button :disabled="carryDialogSubmitting" @click="youzanCarryDialogVisible = false">取消</el-button>
+        <el-button :disabled="carryDialogSubmitting" @click="carryDialogVisible = false">取消</el-button>
         <el-button :loading="starting && !selectedCarryFile" :disabled="carryDialogSubmitting" @click="handleStartWithoutCarry">
           不需要，直接开始抓数
         </el-button>
@@ -412,7 +412,7 @@ const router = useRouter();
 const activeTab = ref('fetch');
 const starting = ref(false);
 const importingCarryOver = ref(false);
-const youzanCarryDialogVisible = ref(false);
+const carryDialogVisible = ref(false);
 const carryDialogSubmitting = ref(false);
 const selectedCarryFile = ref<File | null>(null);
 const carryUploadRef = ref<any>(null);
@@ -601,6 +601,20 @@ const prevPeriodLabel = computed(() => {
   return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
 });
 
+const currentChannelName = computed(() => CHANNEL_MAP[fetchForm.channel] || fetchForm.channel);
+
+const carryFileHint = computed(() => {
+  const prevMonth = Number(prevPeriodLabel.value.split('-')[1]) || '';
+  if (fetchForm.channel === 'KUAISHOU') return `${prevMonth}月快手资金账单汇总.xlsx`;
+  if (fetchForm.channel === 'XIAOHONGSHU') return `${prevMonth}月小红书资金明细汇总.xlsx`;
+  return `101235-${prevMonth}月有赞资金明细.xlsx`;
+});
+
+const carryColumnHint = computed(() => {
+  if (fetchForm.channel === 'YOUZAN') return '「上月备注」列';
+  return '上月结转行（月份列标为上月）';
+});
+
 function handleCarryDialogFileChange(uploadFile: any) {
   selectedCarryFile.value = uploadFile?.raw || null;
 }
@@ -637,18 +651,14 @@ async function handleStartFetch() {
     ElMessage.warning('请先选择核算月份');
     return;
   }
-  // 有赞每次抓数前先询问是否需要导入上月人工参考表
-  if (fetchForm.channel === 'YOUZAN') {
-    selectedCarryFile.value = null;
-    carryUploadRef.value?.clearFiles?.();
-    youzanCarryDialogVisible.value = true;
-    return;
-  }
-  await doStartFetch();
+  // 有赞 / 快手 / 小红书每次抓数前均先询问是否需要导入上月人工参考表
+  selectedCarryFile.value = null;
+  carryUploadRef.value?.clearFiles?.();
+  carryDialogVisible.value = true;
 }
 
 async function handleStartWithoutCarry() {
-  youzanCarryDialogVisible.value = false;
+  carryDialogVisible.value = false;
   await doStartFetch();
 }
 
@@ -659,13 +669,13 @@ async function handleImportAndStartFetch() {
   }
   carryDialogSubmitting.value = true;
   try {
-    const res = await importCarryOverByPeriod('YOUZAN', fetchForm.period, selectedCarryFile.value);
+    const res = await importCarryOverByPeriod(fetchForm.channel, fetchForm.period, selectedCarryFile.value);
     ElNotification.success({
-      title: `已导入 ${res.data.originPeriod} 有赞人工表`,
+      title: `已导入 ${res.data.originPeriod} ${currentChannelName.value}人工表`,
       message: `${res.message}，正在自动启动 ${fetchForm.period} 抓数...`,
       duration: 6000,
     });
-    youzanCarryDialogVisible.value = false;
+    carryDialogVisible.value = false;
     selectedCarryFile.value = null;
     carryUploadRef.value?.clearFiles?.();
     await doStartFetch();

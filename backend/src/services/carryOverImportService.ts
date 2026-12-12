@@ -218,68 +218,64 @@ export async function importCarryOverWorkbook(
 
   const carryOverAmount = round2(carryRows.reduce((acc, row) => acc + row.orderAmount, 0));
 
-  await prisma.$transaction(async (tx) => {
-    // 导入人工上月结转底表时，清空该渠道早于本账期的旧 OPEN 遗留池，完全以人工底表为准
-    if (reconSheetName) {
-      await tx.carryOverOrder.deleteMany({
-        where: { channel, originPeriod: { lt: batch.period }, poolStatus: 'OPEN' },
-      });
-    }
+  await prisma.$transaction(
+    async (tx) => {
+      // 导入人工上月结转底表时，清空该渠道早于本账期的旧 OPEN 遗留池及同单号历史记录，完全以人工底表为准
+      if (reconSheetName) {
+        await tx.carryOverOrder.deleteMany({
+          where: { channel, originPeriod: { lt: batch.period }, poolStatus: 'OPEN' },
+        });
+      }
 
-    for (const row of carryRows) {
-      await tx.carryOverOrder.upsert({
-        where: { channel_orderNo: { channel, orderNo: row.orderNo } },
-        update: {
-          originPeriod,
-          lastPeriod: originPeriod,
-          orderStatus: row.orderStatus,
-          orderCreatedAt: row.orderCreatedAt,
-          shippedAt: row.shippedAt,
-          completedAt: row.completedAt,
-          orderAmount: row.orderAmount,
-          lastRemark: row.lastRemark,
-          poolStatus: 'OPEN',
-        },
-        create: {
-          channel,
-          originPeriod,
-          lastPeriod: originPeriod,
-          orderNo: row.orderNo,
-          orderStatus: row.orderStatus,
-          orderCreatedAt: row.orderCreatedAt,
-          shippedAt: row.shippedAt,
-          completedAt: row.completedAt,
-          orderAmount: row.orderAmount,
-          lastRemark: row.lastRemark,
-          poolStatus: 'OPEN',
-        },
-      });
-    }
+      if (carryRows.length > 0) {
+        const orderNos = carryRows.map((r) => r.orderNo);
+        await tx.carryOverOrder.deleteMany({
+          where: { channel, orderNo: { in: orderNos } },
+        });
+        await tx.carryOverOrder.createMany({
+          data: carryRows.map((row) => ({
+            channel,
+            originPeriod,
+            lastPeriod: originPeriod,
+            orderNo: row.orderNo,
+            orderStatus: row.orderStatus,
+            orderCreatedAt: row.orderCreatedAt,
+            shippedAt: row.shippedAt,
+            completedAt: row.completedAt,
+            orderAmount: row.orderAmount,
+            lastRemark: row.lastRemark,
+            poolStatus: 'OPEN',
+          })),
+          skipDuplicates: true,
+        });
+      }
 
-    // 期初余额写进本月汇总行；标记来源=上月结转导入，重新勾稽时不会被自动继承覆盖
-    const existing = await tx.monthlySummary.findUnique({ where: { batchId } });
-    const patch = {
-      ...(openingReceivable !== null ? { openingReceivable } : {}),
-      ...(openingCashBalance !== null ? { openingCashBalance } : {}),
-      openingSource: 'CARRY_IMPORT',
-    };
-    if (existing) {
-      await tx.monthlySummary.update({ where: { batchId }, data: patch });
-    } else {
-      await tx.monthlySummary.create({
-        data: {
-          batchId,
-          channel,
-          period: batch.period,
-          openingReceivable: openingReceivable ?? null,
-          openingCashBalance: openingCashBalance ?? null,
-          openingSource: 'CARRY_IMPORT',
-          fundPivotJson: [] as any,
-          reconPivotJson: [] as any,
-        },
-      });
-    }
-  });
+      // 期初余额写进本月汇总行；标记来源=上月结转导入，重新勾稽时不会被自动继承覆盖
+      const existing = await tx.monthlySummary.findUnique({ where: { batchId } });
+      const patch = {
+        ...(openingReceivable !== null ? { openingReceivable } : {}),
+        ...(openingCashBalance !== null ? { openingCashBalance } : {}),
+        openingSource: 'CARRY_IMPORT',
+      };
+      if (existing) {
+        await tx.monthlySummary.update({ where: { batchId }, data: patch });
+      } else {
+        await tx.monthlySummary.create({
+          data: {
+            batchId,
+            channel,
+            period: batch.period,
+            openingReceivable: openingReceivable ?? null,
+            openingCashBalance: openingCashBalance ?? null,
+            openingSource: 'CARRY_IMPORT',
+            fundPivotJson: [] as any,
+            reconPivotJson: [] as any,
+          },
+        });
+      }
+    },
+    { maxWait: 15_000, timeout: 60_000 }
+  );
 
   // 若本账期已经导入/抓好了订单与资金流水，则自动重跑勾稽让发货v收款「上月备注」和汇总「期初应收」立刻生效
   let reconciled = false;

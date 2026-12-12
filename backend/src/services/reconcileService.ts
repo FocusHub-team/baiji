@@ -349,7 +349,7 @@ export async function reconcileBatch(batchId: string): Promise<ReconcileOutcome>
         reconciledAt: new Date(),
       },
     });
-  });
+  }, { maxWait: 15_000, timeout: 60_000 });
 
   return {
     totalItems: result.items.length,

@@ -6,6 +6,7 @@ import { FundPivotRow, PivotRow } from '../types/sop';
 import { parseMoney, round2 } from './fileParser';
 import { periodOfDate } from './reconciliationEngine';
 import { writeSummary38 } from './summaryTemplate38';
+import { getDownloadDir } from '../config/runtimePaths';
 
 const CHANNEL_LABELS: Record<string, string> = {
   YOUZAN: '有赞',
@@ -295,6 +296,7 @@ export async function exportBatchWorkbook(batchId: string): Promise<{
   if (batch.channel === 'YOUZAN') {
     // 若已抓取到有赞「对账单明细」期末余额截图，则按人工参考表在最前面生成「1」子表并嵌入截图
     const shotCandidates = [
+      path.join(getDownloadDir('youzan', batch.period), 'closing_balance_screenshot.png'),
       path.resolve(process.cwd(), '.rpa-downloads', 'youzan', batch.period, 'closing_balance_screenshot.png'),
       path.resolve(__dirname, '..', '..', '.rpa-downloads', 'youzan', batch.period, 'closing_balance_screenshot.png'),
     ];

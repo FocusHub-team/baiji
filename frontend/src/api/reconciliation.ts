@@ -1,4 +1,4 @@
-import { request } from './request';
+import { buildApiUrl, request } from './request';
 import type {
   AccountingBatch,
   CarryOverOrder,
@@ -118,7 +118,7 @@ export function getSampleDownloadUrl(
   fileType: 'ORDER' | 'FUND' | 'SETTLEMENT',
   period = '2026-10'
 ) {
-  return `/api/batches/sample/download?channel=${channel}&fileType=${fileType}&period=${period}`;
+  return buildApiUrl(`/batches/sample/download?channel=${channel}&fileType=${fileType}&period=${period}`);
 }
 
 export function listReconciliationItems(params: Record<string, any>) {
@@ -159,7 +159,7 @@ export function adjustMonthlySummary(
 }
 
 export function getSummaryExportUrl(batchId: string) {
-  return `/api/summary/${batchId}/export`;
+  return buildApiUrl(`/summary/${batchId}/export`);
 }
 
 export function listChannelRules() {
@@ -236,7 +236,7 @@ export function resumeRpaTask(taskId: string) {
 }
 
 export function getRpaScreenUrl(taskId: string) {
-  return `/api/rpa/tasks/${taskId}/screen?t=${Date.now()}`;
+  return buildApiUrl(`/rpa/tasks/${taskId}/screen?t=${Date.now()}`);
 }
 
 export function interactRpaTask(

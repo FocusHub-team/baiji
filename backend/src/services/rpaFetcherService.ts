@@ -20,6 +20,7 @@ import {
   sliderChallengePresent,
   trajectorySummary,
 } from './slider/sliderAuto';
+import { getDebugLogDir, getDownloadDir, getProfileDir } from '../config/runtimePaths';
 
 const activeContexts = new Map<string, BrowserContext>();
 const activeClosers = new Map<string, () => Promise<void>>();
@@ -380,7 +381,7 @@ async function scrapeSettlementTableIntoBatch(
     try {
       const fsMod = await import('fs');
       const pathMod = await import('path');
-      const dir = pathMod.resolve(process.cwd(), '.rpa-debug');
+      const dir = getDebugLogDir();
       fsMod.mkdirSync(dir, { recursive: true });
       const html = await page.content();
       fsMod.writeFileSync(pathMod.join(dir, `xhs-settlement-${Date.now()}.html`), html, 'utf8');
@@ -470,7 +471,7 @@ async function dumpSliderEvidence(page: Page, taskId: string): Promise<void> {
   if (sliderEvidenceDumped.has(taskId)) return;
   sliderEvidenceDumped.add(taskId);
   try {
-    const outDir = path.resolve(process.cwd(), '.rpa-debug');
+    const outDir = getDebugLogDir();
     const report = await debugSliderChallenge(page, outDir);
     const summary = report.chosen
       ? `选中 ${report.chosen.method} x=${report.chosen.x} score=${report.chosen.score.toFixed(2)}`
@@ -1444,7 +1445,7 @@ async function runChannelAutoExports(params: {
         try {
           await page.setViewportSize({ width: 1600, height: 900 });
           await page.waitForTimeout(1500);
-          const shotDir = path.resolve(process.cwd(), '.rpa-downloads', 'youzan', period);
+          const shotDir = getDownloadDir('youzan', period);
           fs.mkdirSync(shotDir, { recursive: true });
           const shotPath = path.join(shotDir, 'closing_balance_screenshot.png');
           await page.screenshot({ path: shotPath, fullPage: false });
@@ -1714,7 +1715,7 @@ async function runChannelAutoExports(params: {
               .join(',')
           );
         }
-        const dlDir = path.resolve(process.cwd(), '.rpa-downloads', 'kuaishou', period);
+        const dlDir = getDownloadDir('kuaishou', period);
         fs.mkdirSync(dlDir, { recursive: true });
         const csvName = `${period.replace('-', '')}资金账单.csv`;
         const csvPath = path.join(dlDir, `${Date.now()}_${csvName}`);
@@ -2504,8 +2505,8 @@ async function executeRpaFlow(
   shopName: string,
   imapConfig: ImapConfigInput
 ) {
-  const profileDir = path.resolve(process.cwd(), '.rpa-profile', channel.toLowerCase());
-  const downloadDir = path.resolve(process.cwd(), '.rpa-downloads', channel.toLowerCase(), period);
+  const profileDir = getProfileDir(channel);
+  const downloadDir = getDownloadDir(channel, period);
   fs.mkdirSync(profileDir, { recursive: true });
   fs.mkdirSync(downloadDir, { recursive: true });
 
@@ -2513,23 +2514,39 @@ async function executeRpaFlow(
   const downloadedTypes = new Set<string>();
   const requiredTypes = channel === 'YOUZAN' ? ['ORDER', 'FUND'] : ['ORDER', 'FUND', 'SETTLEMENT'];
 
-  // 三渠道统一后台静默（headless: true）运行；遇到滑块时前端自动弹出独立浏览器小窗并通过 CDP 实时 MJPEG 流畅推流交互
+  // 三渠道统一后台静默（headless: true）运行；兼容 Windows Chrome/Edge 与 Ubuntu Linux Google Chrome / Playwright Chromium
+  const commonLaunchOpts = {
+    headless: true,
+    acceptDownloads: true,
+    viewport: VIEWPORT,
+    args: [
+      '--disable-blink-features=AutomationControlled',
+      ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+    ],
+  };
+  const customChrome = (process.env.CHROME_EXECUTABLE_PATH || '').trim();
   let context: BrowserContext;
-  try {
+  if (customChrome && fs.existsSync(customChrome)) {
     context = await chromium.launchPersistentContext(profileDir, {
-      channel: 'chrome',
-      headless: true,
-      acceptDownloads: true,
-      viewport: VIEWPORT,
-      args: ['--disable-blink-features=AutomationControlled'],
+      ...commonLaunchOpts,
+      executablePath: customChrome,
     });
-  } catch {
-    context = await chromium.launchPersistentContext(profileDir, {
-      channel: 'msedge',
-      headless: true,
-      acceptDownloads: true,
-      viewport: VIEWPORT,
-    });
+  } else {
+    try {
+      context = await chromium.launchPersistentContext(profileDir, {
+        ...commonLaunchOpts,
+        channel: 'chrome',
+      });
+    } catch {
+      try {
+        context = await chromium.launchPersistentContext(profileDir, {
+          ...commonLaunchOpts,
+          channel: 'msedge',
+        });
+      } catch {
+        context = await chromium.launchPersistentContext(profileDir, commonLaunchOpts);
+      }
+    }
   }
   const closeBrowser = async () => {
     await context.close().catch(() => {});

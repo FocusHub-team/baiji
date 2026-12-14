@@ -19,25 +19,25 @@ body,
 }
 
 .app-container {
-  padding: 16px;
+  padding: clamp(12px, 1.5vw, 20px);
   max-width: 1680px;
   margin: 0 auto;
 }
 
 .ruoyi-card {
   background: #ffffff;
-  border: 1px solid #e4e7ed;
+  border: 1px solid #e6ebf1;
   border-radius: 4px;
-  padding: 16px 20px;
-  margin-bottom: 14px;
+  padding: 20px;
+  margin-bottom: 18px;
 }
 
 .ruoyi-search-form {
   background: #ffffff;
-  border: 1px solid #e4e7ed;
+  border: 1px solid #e6ebf1;
   border-radius: 4px;
-  padding: 16px 20px 2px;
-  margin-bottom: 14px;
+  padding: 18px 20px 2px;
+  margin-bottom: 18px;
 }
 
 .ruoyi-toolbar {
@@ -104,21 +104,50 @@ body,
 
 .el-table {
   --el-table-border-color: #ebeef5;
-  --el-table-header-bg-color: #f5f7fa;
+  --el-table-header-bg-color: #f8f8f9;
+  --el-table-header-text-color: #515a6e;
   font-size: 13px;
 }
 
 .el-table th.el-table__cell {
-  background-color: #f5f7fa !important;
-  color: #303133;
+  background-color: #f8f8f9 !important;
+  color: #515a6e;
   font-weight: 600;
+  height: 44px;
   padding: 9px 0;
 }
 
 .el-table td.el-table__cell {
-  padding: 8px 0;
+  padding: 11px 0;
+}
+
+.el-table .cell {
+  padding: 0 12px;
 }
 
 .el-card {
-  border-color: #e4e7ed;
+  border-color: #e6ebf1;
+  box-shadow: none !important;
+}
+
+.el-dialog {
+  border-radius: 5px;
+  max-width: calc(100vw - 32px);
+}
+
+.el-dialog__header {
+  border-bottom: 1px solid #ebeef5;
+  margin-right: 0;
+  padding: 18px 22px;
+}
+
+.el-dialog__footer {
+  border-top: 1px solid #ebeef5;
+  padding: 14px 22px;
+}
+
+.el-drawer__header {
+  border-bottom: 1px solid #ebeef5;
+  margin-bottom: 0;
+  padding: 18px 22px;
 }

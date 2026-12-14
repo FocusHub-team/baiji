@@ -526,7 +526,7 @@ function openRpaPopupWindow(taskId: string) {
   const left = Math.max(0, Math.round((window.screen.width - w) / 2));
   const top = Math.max(0, Math.round((window.screen.height - h) / 2));
   const win = window.open(
-    `/rpa-window/${taskId}`,
+    `./#/rpa-window/${taskId}`,
     `rpa_win_${taskId}`,
     `width=${w},height=${h},left=${left},top=${top},menubar=no,toolbar=no,location=no,status=no,resizable=yes`
   );

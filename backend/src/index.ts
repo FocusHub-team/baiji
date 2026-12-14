@@ -2,7 +2,8 @@ import 'dotenv/config';
 import { createApp } from './app';
 import { ensureDefaultRulesSeeded } from './services/ruleService';
 
-const PORT = Number(process.env.PORT || 3001);
+const HOST = (process.env.HOST || '127.0.0.1').trim();
+const PORT = Number(process.env.PORT || 3011);
 
 async function bootstrap() {
   try {
@@ -12,8 +13,8 @@ async function bootstrap() {
   }
 
   const app = createApp();
-  app.listen(PORT, () => {
-    console.log(`电商渠道核算后端服务已启动：http://localhost:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`电商渠道核算后端服务已启动：http://${HOST}:${PORT}`);
   });
 }
 

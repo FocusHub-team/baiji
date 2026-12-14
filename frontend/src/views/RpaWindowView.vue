@@ -50,13 +50,14 @@ import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { getRpaTask, interactRpaTask, resumeRpaTask, solveRpaTaskSlider } from '@/api/reconciliation';
+import { buildApiUrl } from '@/api/request';
 
 const route = useRoute();
 const taskId = String(route.params.taskId || '');
 const imgRef = ref<HTMLImageElement | null>(null);
 const task = ref<any>(null);
 const streamKey = ref(Date.now());
-const streamUrl = ref(`/api/rpa/tasks/${taskId}/stream?t=${streamKey.value}`);
+const streamUrl = ref(buildApiUrl(`/rpa/tasks/${taskId}/stream?t=${streamKey.value}`));
 
 let isMouseDown = false;
 let lastMoveSent = 0;
@@ -110,7 +111,7 @@ function onWheel(e: WheelEvent) {
 
 function reloadStream() {
   streamKey.value = Date.now();
-  streamUrl.value = `/api/rpa/tasks/${taskId}/stream?t=${streamKey.value}`;
+  streamUrl.value = buildApiUrl(`/rpa/tasks/${taskId}/stream?t=${streamKey.value}`);
 }
 
 let retryCount = 0;

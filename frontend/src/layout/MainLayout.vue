@@ -1,7 +1,7 @@
 <template>
-  <div class="ruoyi-layout">
-    <!-- 左侧深色侧边栏（若依经典 #304156） -->
-    <aside class="sidebar-container" :class="{ collapsed: isCollapse }">
+  <div class="ruoyi-layout" :class="{ 'is-embedded': isEmbedded }">
+    <!-- 独立访问模式：保留若依经典左侧深色侧边栏（嵌入舒氧总控 iframe 时自动隐藏，避免双层侧边栏套娃） -->
+    <aside v-if="!isEmbedded" class="sidebar-container" :class="{ collapsed: isCollapse }">
       <div class="sidebar-logo" @click="router.push('/dashboard')">
         <span class="logo-mark">算</span>
         <span v-if="!isCollapse" class="logo-title">电商渠道核算系统</span>
@@ -16,25 +16,9 @@
           active-text-color="#409EFF"
           router
         >
-          <el-menu-item index="/dashboard">
-            <el-icon><DataBoard /></el-icon>
-            <template #title>核算工作台</template>
-          </el-menu-item>
-          <el-menu-item index="/auto-fetch">
-            <el-icon><Connection /></el-icon>
-            <template #title>自动抓数中心</template>
-          </el-menu-item>
-          <el-menu-item index="/reconciliation">
-            <el-icon><Finished /></el-icon>
-            <template #title>发货v收款对账</template>
-          </el-menu-item>
-          <el-menu-item index="/summary">
-            <el-icon><DocumentChecked /></el-icon>
-            <template #title>月度汇总与导出</template>
-          </el-menu-item>
-          <el-menu-item index="/settings">
-            <el-icon><Setting /></el-icon>
-            <template #title>遗留池与配置</template>
+          <el-menu-item v-for="item in navItems" :key="item.path" :index="item.path">
+            <el-icon><component :is="item.icon" /></el-icon>
+            <template #title>{{ item.title }}</template>
           </el-menu-item>
         </el-menu>
       </el-scrollbar>
@@ -42,50 +26,74 @@
 
     <!-- 右侧主体区 -->
     <div class="main-container">
-      <!-- 顶部导航栏：折叠按钮 + 面包屑 + 快捷操作 -->
-      <header class="navbar">
-        <div class="navbar-left">
-          <el-icon class="hamburger" @click="isCollapse = !isCollapse">
-            <Expand v-if="isCollapse" />
-            <Fold v-else />
-          </el-icon>
-          <el-breadcrumb separator="/">
-            <el-breadcrumb-item :to="{ path: '/dashboard' }">财务核算</el-breadcrumb-item>
-            <el-breadcrumb-item>{{ currentTitle }}</el-breadcrumb-item>
-          </el-breadcrumb>
-        </div>
-        <div class="navbar-right">
-          <el-tag size="small" type="info" effect="plain">
-            支持渠道：有赞 / 快手 / 小红书
-          </el-tag>
-          <el-tooltip content="刷新当前视图" placement="bottom">
+      <!-- 嵌入舒氧总控模式：清爽单行横向子模块导航，与总控白底卡片风格完全融为一体 -->
+      <header v-if="isEmbedded" class="embed-subnav">
+        <nav class="embed-tabs" role="tablist">
+          <button
+            v-for="item in navItems"
+            :key="item.path"
+            type="button"
+            class="embed-tab"
+            :class="{ active: route.path === item.path }"
+            @click="router.push(item.path)"
+          >
+            <el-icon class="embed-tab-icon"><component :is="item.icon" /></el-icon>
+            <span>{{ item.title }}</span>
+          </button>
+        </nav>
+        <div class="embed-actions">
+          <el-tag size="small" type="info" effect="plain">有赞 / 快手 / 小红书</el-tag>
+          <el-tooltip content="刷新当前页面" placement="bottom">
             <el-button circle size="small" :icon="Refresh" @click="refreshView" />
           </el-tooltip>
         </div>
       </header>
 
-      <!-- 若依经典可关闭多标签页 TagsView -->
-      <div class="tags-view-container">
-        <div
-          v-for="tag in visitedTags"
-          :key="tag.path"
-          class="tags-view-item"
-          :class="{ active: tag.path === route.path }"
-          @click="router.push(tag.path)"
-        >
-          <span v-if="tag.path === route.path" class="active-dot" />
-          <span>{{ tag.title }}</span>
-          <el-icon
-            v-if="!tag.affix"
-            class="close-icon"
-            @click.stop="closeTag(tag.path)"
-          >
-            <Close />
-          </el-icon>
-        </div>
-      </div>
+      <!-- 独立访问模式：顶部导航栏 + 可关闭多标签页 -->
+      <template v-else>
+        <header class="navbar">
+          <div class="navbar-left">
+            <el-icon class="hamburger" @click="isCollapse = !isCollapse">
+              <Expand v-if="isCollapse" />
+              <Fold v-else />
+            </el-icon>
+            <el-breadcrumb separator="/">
+              <el-breadcrumb-item :to="{ path: '/dashboard' }">财务核算</el-breadcrumb-item>
+              <el-breadcrumb-item>{{ currentTitle }}</el-breadcrumb-item>
+            </el-breadcrumb>
+          </div>
+          <div class="navbar-right">
+            <el-tag size="small" type="info" effect="plain">
+              支持渠道：有赞 / 快手 / 小红书
+            </el-tag>
+            <el-tooltip content="刷新当前视图" placement="bottom">
+              <el-button circle size="small" :icon="Refresh" @click="refreshView" />
+            </el-tooltip>
+          </div>
+        </header>
 
-      <!-- 主内容区（#F0F2F5 底色） -->
+        <div class="tags-view-container">
+          <div
+            v-for="tag in visitedTags"
+            :key="tag.path"
+            class="tags-view-item"
+            :class="{ active: tag.path === route.path }"
+            @click="router.push(tag.path)"
+          >
+            <span v-if="tag.path === route.path" class="active-dot" />
+            <span>{{ tag.title }}</span>
+            <el-icon
+              v-if="!tag.affix"
+              class="close-icon"
+              @click.stop="closeTag(tag.path)"
+            >
+              <Close />
+            </el-icon>
+          </div>
+        </div>
+      </template>
+
+      <!-- 主内容区（#F0F2F5 底色，与舒氧总控 .content 无缝衔接） -->
       <main class="app-main">
         <router-view :key="viewKey" />
       </main>
@@ -104,9 +112,23 @@ interface TagItem {
   affix?: boolean;
 }
 
+const navItems = [
+  { path: '/dashboard', title: '核算工作台', icon: 'DataBoard' },
+  { path: '/auto-fetch', title: '自动抓数中心', icon: 'Connection' },
+  { path: '/reconciliation', title: '发货v收款对账', icon: 'Finished' },
+  { path: '/summary', title: '月度汇总与导出', icon: 'DocumentChecked' },
+  { path: '/settings', title: '遗留池与配置', icon: 'Setting' },
+];
+
 const route = useRoute();
 const router = useRouter();
-const isCollapse = ref(false);
+// 嵌入舒氧任务总控 iframe（或带 embed=1 参数）时自动切换无套娃清爽子标签布局
+const isEmbedded =
+  typeof window !== 'undefined' &&
+  (window.self !== window.top ||
+    window.location.search.includes('embed=1') ||
+    window.location.hash.includes('embed=1'));
+const isCollapse = ref(typeof window !== 'undefined' && window.innerWidth < 1360);
 const viewKey = ref(0);
 
 const visitedTags = ref<TagItem[]>([
@@ -303,6 +325,65 @@ function refreshView() {
         background-color: rgba(0, 0, 0, 0.2);
       }
     }
+  }
+}
+
+.embed-subnav {
+  height: 46px;
+  background: #ffffff;
+  border-bottom: 1px solid #e6ebf1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  gap: 12px;
+  flex-shrink: 0;
+
+  .embed-tabs {
+    display: flex;
+    align-items: stretch;
+    height: 100%;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .embed-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 14px;
+    height: 100%;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: #606266;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color 0.15s ease, border-color 0.15s ease;
+
+    &:hover {
+      color: #409eff;
+    }
+
+    &.active {
+      color: #409eff;
+      border-bottom-color: #409eff;
+      font-weight: 600;
+    }
+
+    .embed-tab-icon {
+      font-size: 15px;
+    }
+  }
+
+  .embed-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
   }
 }
 

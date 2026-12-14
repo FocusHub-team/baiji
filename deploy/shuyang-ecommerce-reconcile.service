@@ -1,0 +1,18 @@
+[Unit]
+Description=Shuyang Finance Ecommerce Reconciliation Service (Youzan / Kuaishou / Xiaohongshu)
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/shuyang-ecommerce-reconcile/backend
+EnvironmentFile=/etc/shuyang-ecommerce-reconcile/service.env
+# 显式使用舒氧总控约定的 Node.js v24.13.0，不使用旧版 /usr/bin/node
+ExecStart=/opt/shuyang-control/node/bin/node /opt/shuyang-ecommerce-reconcile/backend/dist/index.js
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:/var/lib/shuyang-ecommerce-reconcile/logs/service.out.log
+StandardError=append:/var/lib/shuyang-ecommerce-reconcile/logs/service.err.log
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

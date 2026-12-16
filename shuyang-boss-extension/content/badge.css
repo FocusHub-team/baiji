@@ -1,0 +1,43 @@
+/* 注入到 BOSS 推荐牛人卡片上的 6 要素评估角标 */
+.sy-sop-badge-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 4px 0;
+  padding: 3px 8px;
+  border-radius: 3px;
+  font-size: 12px;
+  line-height: 1.4;
+  font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  border: 1px solid transparent;
+  z-index: 5;
+}
+
+.sy-sop-badge-wrap.matched {
+  background: #f0f9eb;
+  border-color: #c2e7b0;
+  color: #529b2e;
+}
+
+.sy-sop-badge-wrap.rejected {
+  background: #f4f4f5;
+  border-color: #dcdfe6;
+  color: #909399;
+}
+
+.sy-sop-badge-wrap.greeted {
+  background: #ecf5ff;
+  border-color: #b3d8ff;
+  color: #409eff;
+}
+
+.sy-sop-badge-score {
+  font-weight: 700;
+}
+
+.sy-sop-badge-reason {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

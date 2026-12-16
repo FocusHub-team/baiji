@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>候选人筛选明细台账 - 舒氧 BOSS 招聘 SOP 助手</title>
+    <link rel="stylesheet" href="records.css" />
+  </head>
+  <body>
+    <header class="top-bar">
+      <div class="top-left">
+        <span class="logo-mark">SY</span>
+        <span class="top-title">舒氧 BOSS 招聘 SOP · 候选人筛选明细台账</span>
+      </div>
+      <div class="top-right">
+        <button id="btn-sync-all-hr" class="btn btn-primary">一键批量同步至 HR</button>
+        <button id="btn-refresh" class="btn">刷新数据</button>
+        <button id="btn-export" class="btn">导出 Excel / CSV 台账</button>
+        <button id="btn-clear" class="btn btn-danger-plain">清空历史记录</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- 4个可点击筛选的汇总指标卡 -->
+      <section class="kpi-grid">
+        <div class="kpi-card" data-filter="all" id="card-all">
+          <div class="kpi-label">累计已扫描</div>
+          <div class="kpi-num" id="kpi-all">0</div>
+          <div class="kpi-sub">点击查看全部记录</div>
+        </div>
+        <div class="kpi-card" data-filter="matched" id="card-matched">
+          <div class="kpi-label">匹配通过（符合SOP）</div>
+          <div class="kpi-num green" id="kpi-matched">0</div>
+          <div class="kpi-sub" id="kpi-rate">匹配率 0%</div>
+        </div>
+        <div class="kpi-card" data-filter="greeted" id="card-greeted">
+          <div class="kpi-label">已打招呼</div>
+          <div class="kpi-num blue" id="kpi-greeted">0</div>
+          <div class="kpi-sub">已确认触达或历史已沟通</div>
+        </div>
+        <div class="kpi-card" data-filter="rejected" id="card-rejected">
+          <div class="kpi-label">未匹配 Pass</div>
+          <div class="kpi-num gray" id="kpi-rejected">0</div>
+          <div class="kpi-sub">点击查看具体 Pass 原因</div>
+        </div>
+      </section>
+
+      <!-- 查询表单 -->
+      <section class="card search-bar">
+        <div class="search-item">
+          <label>关键字</label>
+          <input id="q-keyword" type="text" placeholder="姓名 / 最近公司 / 判定说明" />
+        </div>
+        <div class="search-item">
+          <label>招聘岗位</label>
+          <select id="q-job">
+            <option value="">全部岗位</option>
+          </select>
+        </div>
+        <div class="search-item">
+          <label>筛选状态</label>
+          <select id="q-filter">
+            <option value="all">全部记录</option>
+            <option value="matched">匹配通过</option>
+            <option value="greeted">已打招呼</option>
+            <option value="rejected">未匹配 Pass</option>
+          </select>
+        </div>
+        <div class="search-actions">
+          <button id="btn-search" class="btn btn-primary">搜索</button>
+          <button id="btn-reset" class="btn">重置</button>
+        </div>
+      </section>
+
+      <!-- 数据表格 -->
+      <section class="card table-card">
+        <div class="table-meta">
+          <span id="table-count">共 0 条记录</span>
+        </div>
+        <div class="table-wrap">
+          <table class="ruoyi-table">
+            <thead>
+              <tr>
+                <th style="width: 54px">序号</th>
+                <th style="width: 96px">候选人</th>
+                <th style="width: 170px">招聘岗位</th>
+                <th style="width: 140px">年龄 / 学历 / 经验</th>
+                <th style="width: 90px">期望薪资</th>
+                <th style="width: 150px">最近公司</th>
+                <th style="width: 84px">命中要素</th>
+                <th style="width: 96px">初筛结果</th>
+                <th style="width: 96px">打招呼状态</th>
+                <th style="width: 108px">HR同步状态</th>
+                <th>判定说明 / Pass 原因</th>
+                <th style="width: 145px">记录时间</th>
+                <th style="width: 135px">操作</th>
+              </tr>
+            </thead>
+            <tbody id="table-body"></tbody>
+          </table>
+        </div>
+        <div id="empty-state" class="empty-state hidden">暂无符合条件的候选人筛选记录</div>
+      </section>
+    </main>
+
+    <!-- 6要素详情弹窗 -->
+    <div id="detail-modal" class="modal-mask hidden">
+      <div class="modal-box">
+        <div class="modal-header">
+          <span id="modal-title">候选人 6 要素判定详情</span>
+          <button id="modal-close" class="modal-close">×</button>
+        </div>
+        <div class="modal-body" id="modal-body"></div>
+      </div>
+    </div>
+
+    <script src="../shared/defaults.js"></script>
+    <script src="records.js"></script>
+  </body>
+</html>

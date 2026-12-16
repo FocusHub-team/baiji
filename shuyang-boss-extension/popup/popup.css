@@ -1,0 +1,118 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 310px;
+  font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  background: #f0f2f5;
+  color: #303133;
+  font-size: 13px;
+}
+
+.pop-header {
+  background: #304156;
+  color: #ffffff;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pop-logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  background: #409eff;
+  font-weight: 700;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pop-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.pop-sub {
+  font-size: 11px;
+  color: #bfcbd9;
+  margin-top: 2px;
+}
+
+.pop-body {
+  padding: 12px;
+}
+
+.pop-card {
+  background: #ffffff;
+  border: 1px solid #e6ebf5;
+  border-radius: 4px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.pop-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1f2d3d;
+  border-left: 3px solid #409eff;
+  padding-left: 7px;
+  margin-bottom: 8px;
+}
+
+.account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.acc-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  padding: 4px 0;
+  border-bottom: 1px dashed #ebeef5;
+}
+
+.acc-row:last-child {
+  border-bottom: none;
+}
+
+.acc-quota {
+  color: #409eff;
+  font-weight: 600;
+}
+
+.btn {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid #dcdfe6;
+  background: #ffffff;
+  color: #303133;
+  font-size: 12px;
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+
+.btn:last-child {
+  margin-bottom: 0;
+}
+
+.btn-primary {
+  background: #409eff;
+  border-color: #409eff;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.pop-tip {
+  font-size: 11px;
+  color: #909399;
+  line-height: 1.5;
+}

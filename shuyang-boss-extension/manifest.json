@@ -1,0 +1,69 @@
+{
+  "manifest_version": 3,
+  "name": "舒氧 BOSS 招聘 SOP 自动化助手",
+  "version": "1.0.0",
+  "description": "基于舒氧 BOSS 招聘流程 SOP：自动切换岗位、6要素简历精准初筛打标、拟人自动打招呼、常用语话术与9:00-20:00风控限额保护。",
+  "permissions": [
+    "storage",
+    "tabs",
+    "activeTab",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://www.zhipin.com/*",
+    "http://192.168.110.75:3300/*",
+    "http://192.168.*/*",
+    "http://127.0.0.1/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "舒氧 BOSS 招聘 SOP 助手",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.zhipin.com/web/chat/*",
+        "https://www.zhipin.com/web/boss/*"
+      ],
+      "js": [
+        "shared/defaults.js",
+        "shared/evaluator.js",
+        "content/panel.js",
+        "content/chat-auto-reply.js"
+      ],
+      "css": [
+        "content/panel.css"
+      ],
+      "all_frames": false,
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.zhipin.com/*"
+      ],
+      "js": [
+        "shared/defaults.js",
+        "shared/evaluator.js",
+        "content/recommend-worker.js"
+      ],
+      "css": [
+        "content/badge.css"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ]
+}

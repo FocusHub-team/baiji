@@ -92,6 +92,8 @@
   | `name` | string | 否 | 候选人姓名（若简历正文可解析出真实全名，优先以简历正文为准；切勿传 `昨天`/`已交换电话` 等界面词） |
   | `source` | string | 否 | 固定传 `BOSS直聘` |
   | `month` | string | 否 | `YYYY-MM` |
+  | `followup_hr` | string | 否 | 当前上传简历的 BOSS 账号所绑定的「跟进 HR」姓名（需匹配 `/api/recruiting/followup-options` 名单，如 `周文莹` / `邓小连` / `谭晶`） |
+  | `boss_account_phone` | string | 否 | 上传简历的 BOSS 账号手机号（供总控审计或做账号→HR 自动映射） |
   | `notes` | string | 否 | 来源说明、SOP 初筛命中情况、BOSS `geekId` |
   | `resume` | File | 建议必填 | 从 BOSS 抓取到的真实 PDF / DOCX 二进制流 |
 - **响应（200）**：
@@ -121,6 +123,15 @@
 - **请求**：`PATCH /api/recruiting/candidates/:id/name`
 - **Body**：`{ "name": "<从简历正文提取的真实姓名>" }`
 - **说明**：仅当从简历正文成功提取到真实姓名时才调用此接口覆盖；若简历正文和 BOSS 对话顶栏都未识别出姓名，则保持为 **`未识别成功`**，不得随意编造姓名。
+
+#### 7. 跟进 HR 绑定（按上传简历的 BOSS 账号自动归属）
+- **拉取可选名单**：`GET /api/recruiting/followup-options` → `{ "success": true, "names": ["周文莹", "邓小连", "谭晶"] }`
+- **绑定接口**：`PATCH /api/recruiting/candidates/:id/followup`
+- **Body**：`{ "followup_hr": "<对应HR姓名>", "updated_at": <候选人最新updated_at时间戳> }`
+- **规则**：
+  - 插件每个 BOSS 账号均可单独配置 `followupHr`（如账号③ `15727701398` → `谭晶`）；
+  - 上传简历后自动调用该接口将候选人归属给对应 HR（且**仅当原候选人 `followup_hr` 为空/未分配时写入，绝不覆盖已有分配**）；
+  - 建议总控后端在 `POST /api/recruiting/candidates/upload` 建档时也原生接收 `req.body.followup_hr`（校验在 `followupOptions()` 名单内则直接写入 `recruit_candidates.followup_hr`），减少一次额外的 PATCH 请求。
 
 ---
 

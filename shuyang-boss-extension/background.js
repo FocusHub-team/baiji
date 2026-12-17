@@ -401,7 +401,18 @@ async function fetchHrJobs(hrConfig) {
       aliases: Array.isArray(j.aliases) ? j.aliases : [],
       requisition_id: j.requisition_id || '',
     }));
-    return { month: json.month || month, jobs: normalized, active_job_keys: json.active_job_keys || [] };
+    // 顺带拉取人事系统的「跟进 HR」可选名单（周文莹/邓小连/谭晶等）
+    let followupOptions = [];
+    try {
+      const fRes = await fetchWithTimeout(`${base}/api/recruiting/followup-options`, { method: 'GET', credentials: 'include' }, 5000);
+      if (fRes.ok) {
+        const fJson = await fRes.json().catch(() => ({}));
+        if (Array.isArray(fJson.names)) followupOptions = fJson.names;
+      }
+    } catch {
+      // ignore
+    }
+    return { month: json.month || month, jobs: normalized, active_job_keys: json.active_job_keys || [], followup_options: followupOptions };
   }
 
   const month = getCurrentMonthCompact();
@@ -484,6 +495,9 @@ async function ingestCandidateToHr(hrConfig, payload) {
     const json = await res.json().catch(() => ({}));
     if (!res.ok || json.success === false) {
       throw new Error(json.error || json.message || `HTTP ${res.status}`);
+    }
+    if (payload.followup_hr && json.candidate) {
+      await bindHrFollowupIfNeeded(base, json.candidate, payload.followup_hr);
     }
     return {
       action: 'created',
@@ -586,8 +600,9 @@ function extractNameFromResumeText(resumeText, hintName = '') {
 }
 
 // 严格防覆盖改名：仅当原名字是空 / 未识别成功 / X女士 / X先生 等占位符时才补全，绝不覆盖 HR 已维护的真实姓名
+// 返回更新后的最新 candidate 对象（确保拿到最新 updated_at 供后续绑定跟进 HR 使用）
 async function patchHrCandidateNameIfNeeded(base, candidate, hintName, isNewlyCreated = false) {
-  if (!candidate?.id || !candidate?.resume_text) return candidate?.name || hintName || '';
+  if (!candidate?.id || !candidate?.resume_text) return { name: candidate?.name || hintName || '', candidate };
   const current = String(candidate.name || '').trim();
   const isPlaceholder =
     !current ||
@@ -597,10 +612,10 @@ async function patchHrCandidateNameIfNeeded(base, candidate, hintName, isNewlyCr
     current === '简历' ||
     /(先生|女士)$/.test(current);
   // 已有候选人且名字不是占位符时，严禁修改（防止覆盖 HR 人工改好的姓名）
-  if (!isNewlyCreated && !isPlaceholder) return current;
+  if (!isNewlyCreated && !isPlaceholder) return { name: current, candidate };
 
   const pdfName = extractNameFromResumeText(candidate.resume_text, current || hintName);
-  if (!pdfName || pdfName === current) return current;
+  if (!pdfName || pdfName === current) return { name: current, candidate };
   try {
     const res = await fetchWithTimeout(
       `${base}/api/recruiting/candidates/${encodeURIComponent(candidate.id)}/name`,
@@ -612,11 +627,40 @@ async function patchHrCandidateNameIfNeeded(base, candidate, hintName, isNewlyCr
       },
       6000
     );
-    if (res.ok) return pdfName;
+    if (res.ok) {
+      const json = await res.json().catch(() => ({}));
+      return { name: pdfName, candidate: json.candidate || candidate };
+    }
   } catch {
     // ignore
   }
-  return current;
+  return { name: current, candidate };
+}
+
+// 根据上传简历的 BOSS 账号绑定对应「跟进 HR」（仅当原候选人尚未分配跟进 HR 时写入，绝不覆盖已有分配）
+async function bindHrFollowupIfNeeded(base, candidate, followupHr) {
+  const targetHr = String(followupHr || '').trim();
+  if (!candidate?.id || !targetHr) return '';
+  if (candidate.followup_hr && String(candidate.followup_hr).trim()) {
+    return String(candidate.followup_hr).trim();
+  }
+  if (typeof candidate.updated_at !== 'number') return '';
+  try {
+    const res = await fetchWithTimeout(
+      `${base}/api/recruiting/candidates/${encodeURIComponent(candidate.id)}/followup`,
+      {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ followup_hr: targetHr, updated_at: candidate.updated_at }),
+      },
+      6000
+    );
+    if (res.ok) return targetHr;
+  } catch {
+    // ignore（若该名字不在人事系统 followup-options 名单中，静默跳过不影响简历入库）
+  }
+  return '';
 }
 
 // ===== 上传真实 PDF 附件简历（带多机防重锁 + 严格防覆盖 + 断连离线队列） =====
@@ -628,11 +672,14 @@ async function uploadMaterialToHr(hrConfig, params, opts = {}) {
     candidateName = '',
     jobKey = '',
     notes = '',
+    followupHr = '',
+    bossAccountPhone = '',
     materialKind = 'resume',
     materialText = '',
     fileUrl = '',
     filename = 'resume.pdf',
   } = params;
+  const effectiveFollowupHr = String(followupHr || hrConfig?.followupHr || '').trim();
 
   const normName = String(candidateName || '').replace(/\s+/g, '').trim();
   const lockKey = `upload:${jobKey || 'any'}:${externalCandidateId || normName || filename}`;
@@ -709,9 +756,10 @@ async function uploadMaterialToHr(hrConfig, params, opts = {}) {
         if (!res.ok || json.success === false) {
           throw new Error(json.error || json.message || `HTTP ${res.status}`);
         }
-        const resolvedName = await patchHrCandidateNameIfNeeded(base, json.candidate, candidateName, false);
+        const patched = await patchHrCandidateNameIfNeeded(base, json.candidate, candidateName, false);
+        const boundHr = await bindHrFollowupIfNeeded(base, patched.candidate, effectiveFollowupHr);
         if (lockClaimed) await releaseBossLock(hrConfig, { lockKey, result: 'done' });
-        return { action: 'attached_resume', candidate_id: targetId, resolved_name: resolvedName, detail_url: '/#recruiting' };
+        return { action: 'attached_resume', candidate_id: targetId, resolved_name: patched.name, followup_hr: boundHr, detail_url: '/#recruiting' };
       }
 
       // 情况 B：尚未建档 → 直接通过 /candidates/upload 连同 PDF 一步建档 + 解析 + 自动 AI 分析
@@ -728,7 +776,8 @@ async function uploadMaterialToHr(hrConfig, params, opts = {}) {
       form.append('name', safeInitialName);
       form.append('source', 'BOSS直聘');
       form.append('month', getCurrentMonthStr());
-      if (hrConfig?.followupHr) form.append('followup_hr', String(hrConfig.followupHr).trim());
+      if (effectiveFollowupHr) form.append('followup_hr', effectiveFollowupHr);
+      if (bossAccountPhone) form.append('boss_account_phone', String(bossAccountPhone).trim());
       form.append('notes', notes || `BOSS直聘自动抓取简历入库${externalCandidateId ? `｜BOSS_ID:${externalCandidateId}` : ''}`);
       form.append('resume', fileBlob, filename);
 
@@ -746,12 +795,14 @@ async function uploadMaterialToHr(hrConfig, params, opts = {}) {
       if (!res.ok || json.success === false) {
         throw new Error(json.error || json.message || `HTTP ${res.status}`);
       }
-      const resolvedName = await patchHrCandidateNameIfNeeded(base, json.candidate, candidateName, true);
+      const patched = await patchHrCandidateNameIfNeeded(base, json.candidate, candidateName, true);
+      const boundHr = await bindHrFollowupIfNeeded(base, patched.candidate, effectiveFollowupHr);
       if (lockClaimed) await releaseBossLock(hrConfig, { lockKey, result: 'done' });
       return {
         action: json.reused ? 'skipped_exists' : 'created_with_resume',
         candidate_id: json.candidate?.id || '',
-        resolved_name: resolvedName || json.candidate?.name || safeInitialName,
+        resolved_name: patched.name || json.candidate?.name || safeInitialName,
+        followup_hr: boundHr,
         detail_url: '/#recruiting',
       };
     }

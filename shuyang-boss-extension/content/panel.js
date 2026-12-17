@@ -458,6 +458,8 @@
               </div>
               <div class="sy-row"><span class="sy-label" style="min-width:58px">账号名称</span><input id="sy-acc-edit-name" class="sy-input" placeholder="例如：BOSS账号④" /></div>
               <div class="sy-row"><span class="sy-label" style="min-width:58px">手机号</span><input id="sy-acc-edit-phone" class="sy-input" placeholder="11位手机号，用于自动识别" /></div>
+              <div class="sy-row"><span class="sy-label" style="min-width:58px">绑定HR</span><input id="sy-acc-edit-hr" list="sy-hr-followup-datalist" class="sy-input" placeholder="如：周文莹 / 邓小连 / 谭晶" /></div>
+              <datalist id="sy-hr-followup-datalist"></datalist>
               <div class="sy-row"><span class="sy-label" style="min-width:58px">每日额度</span><input id="sy-acc-edit-limit" type="number" class="sy-input" min="1" max="9999" placeholder="例如：80 或 100" /></div>
               <div class="sy-btn-group" style="margin-top:6px">
                 <button id="sy-btn-save-acc" type="button" class="sy-btn sy-btn-primary" style="flex:1">保存修改</button>
@@ -729,10 +731,17 @@
       if (!acc) return;
       const nEl = document.getElementById('sy-acc-edit-name');
       const pEl = document.getElementById('sy-acc-edit-phone');
+      const hEl = document.getElementById('sy-acc-edit-hr');
       const lEl = document.getElementById('sy-acc-edit-limit');
       if (nEl) nEl.value = acc.name || '';
       if (pEl) pEl.value = acc.phone || '';
+      if (hEl) hEl.value = acc.followupHr || '';
       if (lEl) lEl.value = String(acc.dailyLimit || 80);
+      const dl = document.getElementById('sy-hr-followup-datalist');
+      if (dl) {
+        const opts = Array.isArray(store.hrSync?.followupOptions) ? store.hrSync.followupOptions : [];
+        dl.innerHTML = opts.map((n) => `<option value="${n}"></option>`).join('');
+      }
     }
 
     renderAccountsUI();
@@ -787,6 +796,7 @@
         id: `acc_${Date.now()}`,
         name: `BOSS账号${idx}`,
         phone: '',
+        followupHr: '',
         dailyLimit: 80,
         todayGreetCount: 0,
         lastResetDate: getToday(),
@@ -804,6 +814,7 @@
       if (!acc) return;
       const nameVal = (document.getElementById('sy-acc-edit-name')?.value || '').trim();
       const phoneVal = (document.getElementById('sy-acc-edit-phone')?.value || '').replace(/\s+/g, '');
+      const hrVal = (document.getElementById('sy-acc-edit-hr')?.value || '').trim();
       const limitVal = Math.max(1, Number(document.getElementById('sy-acc-edit-limit')?.value) || 80);
       if (!nameVal) {
         alert('请填写账号名称');
@@ -811,12 +822,13 @@
       }
       acc.name = nameVal;
       acc.phone = phoneVal;
+      acc.followupHr = hrVal;
       acc.dailyLimit = limitVal;
       saveStore();
       renderAccountsUI();
       updateDetectedTip(detectedUser.matched);
-      appendLogLine('SUCCESS', 'ACCOUNT', `已保存账号「${acc.name} (${acc.phone || '无手机号'})」，每日额度 ${acc.dailyLimit}`);
-      alert(`已保存账号：${acc.name}（每日额度 ${acc.dailyLimit}）`);
+      appendLogLine('SUCCESS', 'ACCOUNT', `已保存账号「${acc.name} (${acc.phone || '无手机号'})」，绑定HR：${acc.followupHr || '未指定'}，每日额度 ${acc.dailyLimit}`);
+      alert(`已保存账号：${acc.name}（绑定HR：${acc.followupHr || '未指定'}，每日额度 ${acc.dailyLimit}）`);
     });
 
     // 删除当前账号
@@ -1386,6 +1398,9 @@
           }
           const jobs = resp.data?.jobs || [];
           store.hrSync.hrJobsCache = jobs;
+          if (Array.isArray(resp.data?.followup_options) && resp.data.followup_options.length) {
+            store.hrSync.followupOptions = resp.data.followup_options;
+          }
           // 自动按岗位名/别名预匹配唯一 job_key
           store.jobs.forEach((j) => {
             if (j.hrJobKey) return;
@@ -1496,7 +1511,10 @@
       month,
       requisition_id: job.hrRequisitionId || '',
       source: 'BOSS直聘',
-      followup_hr: store.hrSync?.followupHr || '',
+      followup_hr:
+        (store.accounts.find((a) => a.id === store.activeAccountId)?.followupHr || '').trim() ||
+        store.hrSync?.followupHr ||
+        '',
       candidate: {
         name: rec.name,
         gender: rec.gender || 'unknown',

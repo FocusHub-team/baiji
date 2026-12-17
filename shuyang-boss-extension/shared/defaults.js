@@ -1,9 +1,9 @@
 // 舒氧 BOSS 招聘 SOP 默认配置（3个真实账号、3个SOP岗位规则、常用语话术与风控策略）
 window.SY_DEFAULTS = {
   accounts: [
-    { id: 'acc1', name: 'BOSS账号①', phone: '17875722062', dailyLimit: 80, todayGreetCount: 0, lastResetDate: '' },
-    { id: 'acc2', name: 'BOSS账号②', phone: '13567336641', dailyLimit: 80, todayGreetCount: 0, lastResetDate: '' },
-    { id: 'acc3', name: 'BOSS账号③', phone: '15727701398', dailyLimit: 80, todayGreetCount: 0, lastResetDate: '' },
+    { id: 'acc1', name: 'BOSS账号①', phone: '17875722062', followupHr: '', dailyLimit: 80, todayGreetCount: 0, lastResetDate: '' },
+    { id: 'acc2', name: 'BOSS账号②', phone: '13567336641', followupHr: '', dailyLimit: 80, todayGreetCount: 0, lastResetDate: '' },
+    { id: 'acc3', name: 'BOSS账号③', phone: '15727701398', followupHr: '谭晶', dailyLimit: 80, todayGreetCount: 0, lastResetDate: '' },
   ],
   jobs: [
     {

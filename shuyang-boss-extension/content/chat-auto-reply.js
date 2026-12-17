@@ -740,6 +740,8 @@
               const matchedJob =
                 sopJobs.find((j) => j.id === matchedRec?.jobId) ||
                 sopJobs.find((j) => matchesConfiguredSopJob(rawText, [j]));
+              const activeAcc =
+                (store.accounts || []).find((a) => a.id === store.activeAccountId) || (store.accounts || [])[0];
               const hrResp = await new Promise((resolve) => {
                 chrome.runtime.sendMessage(
                   {
@@ -750,12 +752,14 @@
                       hrCandidateId: matchedRec?.hrCandidateId || '',
                       candidateName: finalCandidateName,
                       jobKey: matchedJob?.hrJobKey || '',
+                      followupHr: (activeAcc?.followupHr || '').trim() || store.hrSync?.followupHr || '',
+                      bossAccountPhone: activeAcc?.phone || '',
                       notes: matchedRec
                         ? `舒氧SOP初筛：${matchedRec.passedCount}/6（${matchedRec.matchedRuleDesc || ''}）｜BOSS直聘自动抓取`
                         : `BOSS直聘自动抓取附件简历（${matchedJob?.jobName || ''}）`,
                       materialKind: 'resume',
                       fileUrl: rep.fileUrl,
-                      filename: previewPdf || rep.filename || `${name}_简历.pdf`,
+                      filename: previewPdf || rep.filename || `${finalCandidateName}_简历.pdf`,
                     },
                   },
                   (r) => resolve(r)

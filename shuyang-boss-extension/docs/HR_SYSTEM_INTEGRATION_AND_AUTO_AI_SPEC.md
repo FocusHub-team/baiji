@@ -144,6 +144,7 @@
    - 若 `recruitModelConfig().apiKey` 为空，或环境变量 `RECRUIT_AUTO_AI_ON_UPLOAD === 'false'`：不报错、不阻塞，保持规则初判结果，标记 `ai_analysis_status = 'skipped'`。
    - 若调用大模型失败/超时：回落写入 `analysis_json = { ...ruleResult, source: 'rule_fallback', ai_error: err.message }`，记录 `recruit_events` 事件，**绝不导致进程崩溃或覆盖已保存的简历文件**。
 4. **复用统一分析函数**：把 `router.post('/candidates/:id/analyze')`（`app/recruiting.js` L8186–L8215）里的核心执行体抽离为独立函数 `runCandidateAiAnalysis(candidateId, options)`，让「手动点 AI 分析」和「上传后自动 AI 分析」共用 100% 同一套逻辑。
+5. **与插件端防重复触发约定（重要）**：插件端在后端未升级前会兜底异步调一次 `POST /api/recruiting/candidates/:id/analyze`；**一旦人事系统后端实现了本节的自动入队逻辑，请在 `upload` 和 `manual-resume` 的 JSON 响应中务必返回 `ai_analysis_status: "queued"`（或 `"already_queued"`）**——插件检测到该字段后会自动跳过客户端触发，确保每份简历只分析一次、绝不重复消耗大模型 Token。
 
 ### 4.2 具体代码改造清单
 

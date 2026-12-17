@@ -663,6 +663,18 @@ async function bindHrFollowupIfNeeded(base, candidate, followupHr) {
   return '';
 }
 
+// 上传简历成功后自动异步触发 AI 分析（不阻塞上传返回；若后端未来已自带 ai_analysis_status==='queued' 则跳过防重复）
+function triggerHrAiAnalysisAsync(base, candidateId, serverAiStatus) {
+  if (!candidateId || serverAiStatus === 'queued' || serverAiStatus === 'already_queued') return;
+  fetchWithTimeout(
+    `${base}/api/recruiting/candidates/${encodeURIComponent(candidateId)}/analyze`,
+    { method: 'POST', credentials: 'include' },
+    65000
+  ).catch(() => {
+    // 若服务端未配 Key 返回 503 或超时，静默保留规则初判结果，不影响入库
+  });
+}
+
 // ===== 上传真实 PDF 附件简历（带多机防重锁 + 严格防覆盖 + 断连离线队列） =====
 async function uploadMaterialToHr(hrConfig, params, opts = {}) {
   const base = cleanBaseUrl(hrConfig?.baseUrl);
@@ -758,8 +770,9 @@ async function uploadMaterialToHr(hrConfig, params, opts = {}) {
         }
         const patched = await patchHrCandidateNameIfNeeded(base, json.candidate, candidateName, false);
         const boundHr = await bindHrFollowupIfNeeded(base, patched.candidate, effectiveFollowupHr);
+        if (!json.reused) triggerHrAiAnalysisAsync(base, targetId, json.ai_analysis_status);
         if (lockClaimed) await releaseBossLock(hrConfig, { lockKey, result: 'done' });
-        return { action: 'attached_resume', candidate_id: targetId, resolved_name: patched.name, followup_hr: boundHr, detail_url: '/#recruiting' };
+        return { action: 'attached_resume', candidate_id: targetId, resolved_name: patched.name, followup_hr: boundHr, ai_triggered: !json.reused, detail_url: '/#recruiting' };
       }
 
       // 情况 B：尚未建档 → 直接通过 /candidates/upload 连同 PDF 一步建档 + 解析 + 自动 AI 分析
@@ -797,12 +810,16 @@ async function uploadMaterialToHr(hrConfig, params, opts = {}) {
       }
       const patched = await patchHrCandidateNameIfNeeded(base, json.candidate, candidateName, true);
       const boundHr = await bindHrFollowupIfNeeded(base, patched.candidate, effectiveFollowupHr);
+      if (!json.reused && json.candidate?.id) {
+        triggerHrAiAnalysisAsync(base, json.candidate.id, json.ai_analysis_status);
+      }
       if (lockClaimed) await releaseBossLock(hrConfig, { lockKey, result: 'done' });
       return {
         action: json.reused ? 'skipped_exists' : 'created_with_resume',
         candidate_id: json.candidate?.id || '',
         resolved_name: patched.name || json.candidate?.name || safeInitialName,
         followup_hr: boundHr,
+        ai_triggered: !json.reused,
         detail_url: '/#recruiting',
       };
     }

@@ -1,7 +1,20 @@
-// 舒氧 BOSS 招聘 SOP 插件后台 Service Worker + 舒氧人事系统（3300）直连 & 开放 API 客户端
+// 舒氧 BOSS 招聘 SOP 插件后台 Service Worker
+// 支持：舒氧人事系统（3300）直连、多机防重锁、总控心跳断连告警（桌面通知+角标）、离线待补传队列
 chrome.runtime.onInstalled.addListener(() => {
   console.log('[舒氧BOSS插件] 已安装就绪');
 });
+
+const STORAGE_KEY = 'sy_boss_sop_store_v1';
+
+const hrHealthState = {
+  consecutiveFailures: 0,
+  lastStatus: 'UNKNOWN', // OK | AUTH_EXPIRED | NETWORK_UNREACHABLE | SERVER_ERROR
+  lastError: '',
+  lastNotifyAt: 0,
+  lastNotifyType: '',
+  onlineClients: null,
+  drainingQueue: false,
+};
 
 function genUuid() {
   if (crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -40,13 +53,127 @@ function buildHrHeaders(hrConfig, idempotencyKey, isJson = true) {
   return headers;
 }
 
-// ===== 人事系统（3300）登录态检测 & 账号密码登录 =====
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function setOfflineBadge(isOffline) {
+  try {
+    if (isOffline) {
+      chrome.action.setBadgeText({ text: '断连' });
+      chrome.action.setBadgeBackgroundColor({ color: '#F56C6C' });
+    } else {
+      chrome.action.setBadgeText({ text: '' });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function notifyDesktop(type, title, message) {
+  const now = Date.now();
+  // 同类故障 10 分钟内最多弹一次桌面通知，避免刷屏
+  if (hrHealthState.lastNotifyType === type && now - hrHealthState.lastNotifyAt < 10 * 60 * 1000) {
+    return;
+  }
+  hrHealthState.lastNotifyType = type;
+  hrHealthState.lastNotifyAt = now;
+  try {
+    chrome.notifications.create(`sy_hr_${type}_${now}`, {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icons/icon128.png'),
+      title,
+      message,
+      priority: 2,
+    });
+  } catch {
+    // ignore if notifications unavailable
+  }
+}
+
+function loadLocalStore() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get([STORAGE_KEY], (res) => resolve(res?.[STORAGE_KEY] || {}));
+  });
+}
+
+function saveLocalStore(store) {
+  return new Promise((resolve) => {
+    chrome.storage.local.set({ [STORAGE_KEY]: store }, resolve);
+  });
+}
+
+// ===== 离线待补传简历队列（总控断连时不丢数据，恢复后自动补传） =====
+async function enqueuePendingHrUpload(params, reason) {
+  const store = await loadLocalStore();
+  if (!Array.isArray(store.pendingHrUploadQueue)) store.pendingHrUploadQueue = [];
+  const dedupKey = `${params.jobKey || ''}|${params.externalCandidateId || ''}|${params.candidateName || ''}`;
+  const existing = store.pendingHrUploadQueue.find((x) => x.dedupKey === dedupKey);
+  if (existing) {
+    existing.failedReason = reason;
+    existing.updatedAt = Date.now();
+  } else {
+    store.pendingHrUploadQueue.push({
+      dedupKey,
+      params,
+      failedReason: reason,
+      retryCount: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+  }
+  if (store.pendingHrUploadQueue.length > 100) {
+    store.pendingHrUploadQueue = store.pendingHrUploadQueue.slice(-100);
+  }
+  await saveLocalStore(store);
+  return store.pendingHrUploadQueue.length;
+}
+
+async function drainPendingHrUploadQueue(hrConfig) {
+  if (hrHealthState.drainingQueue) return { processed: 0, succeeded: 0, remaining: 0 };
+  hrHealthState.drainingQueue = true;
+  let processed = 0;
+  let succeeded = 0;
+  try {
+    const store = await loadLocalStore();
+    const queue = Array.isArray(store.pendingHrUploadQueue) ? store.pendingHrUploadQueue : [];
+    if (!queue.length) return { processed: 0, succeeded: 0, remaining: 0 };
+
+    const remaining = [];
+    for (const item of queue) {
+      processed++;
+      try {
+        await uploadMaterialToHr(hrConfig, item.params, { skipEnqueueOnFail: true });
+        succeeded++;
+      } catch (err) {
+        item.retryCount = (item.retryCount || 0) + 1;
+        item.failedReason = err?.message || String(err);
+        item.updatedAt = Date.now();
+        // 超过 8 次失败则放弃，避免永久卡死
+        if (item.retryCount < 8) remaining.push(item);
+      }
+    }
+    store.pendingHrUploadQueue = remaining;
+    await saveLocalStore(store);
+    if (succeeded > 0) {
+      notifyDesktop('RECOVERED', '舒氧 BOSS 助手：总控已恢复连接', `已自动补传 ${succeeded} 份离线暂存简历至人事系统。`);
+    }
+    return { processed, succeeded, remaining: remaining.length };
+  } finally {
+    hrHealthState.drainingQueue = false;
+  }
+}
+
+// ===== 人事系统（3300）登录态检测、心跳与多机防重锁 =====
 async function checkHrSession(hrConfig) {
   const base = cleanBaseUrl(hrConfig?.baseUrl);
-  const res = await fetch(`${base}/api/me`, {
-    method: 'GET',
-    credentials: 'include',
-  });
+  const res = await fetchWithTimeout(`${base}/api/me`, { method: 'GET', credentials: 'include' }, 6000);
   if (res.status === 401) {
     return { loggedIn: false, message: '尚未登录人事系统' };
   }
@@ -59,12 +186,16 @@ async function checkHrSession(hrConfig) {
 
 async function loginHrSystem(hrConfig, username, password) {
   const base = cleanBaseUrl(hrConfig?.baseUrl);
-  const res = await fetch(`${base}/api/login`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password }),
-  });
+  const res = await fetchWithTimeout(
+    `${base}/api/login`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    },
+    8000
+  );
   const json = await res.json().catch(() => ({}));
   if (!res.ok || json.success === false) {
     throw new Error(json.message || json.error || '用户名或密码错误');
@@ -72,12 +203,183 @@ async function loginHrSystem(hrConfig, username, password) {
   return { name: json.name || username, role: json.role || '' };
 }
 
+async function sendHrHeartbeat(hrConfig, clientMeta = {}) {
+  const base = cleanBaseUrl(hrConfig?.baseUrl);
+  const store = await loadLocalStore();
+  const pendingCount = Array.isArray(store.pendingHrUploadQueue) ? store.pendingHrUploadQueue.length : 0;
+
+  let status = 'OK';
+  let errorMsg = '';
+  let onlineClients = null;
+
+  try {
+    let res = await fetchWithTimeout(
+      `${base}/api/recruiting/clients/heartbeat`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: clientMeta.clientId || hrConfig?.clientId || 'PC-unknown',
+          account_phone: clientMeta.accountPhone || '',
+          page: clientMeta.page || '',
+          pending_uploads: pendingCount,
+        }),
+      },
+      5500
+    );
+
+    // 若总控尚未升级 heartbeat 接口（404），自动降级用 /api/me 探测连通性与登录态
+    if (res.status === 404) {
+      res = await fetchWithTimeout(`${base}/api/me`, { method: 'GET', credentials: 'include' }, 5500);
+    }
+
+    if (res.status === 401) {
+      status = 'AUTH_EXPIRED';
+      errorMsg = '总控人事系统登录已过期（401），请重新登录';
+    } else if (!res.ok) {
+      status = 'SERVER_ERROR';
+      errorMsg = `总控人事系统服务异常（HTTP ${res.status}）`;
+    } else {
+      const json = await res.json().catch(() => ({}));
+      if (json && typeof json.online_clients === 'number') {
+        onlineClients = json.online_clients;
+      }
+    }
+  } catch (err) {
+    status = 'NETWORK_UNREACHABLE';
+    errorMsg = `无法连接总控人事系统（${base}），请检查总控电脑是否开机、局域网是否连通或 IP 是否变更`;
+  }
+
+  if (status === 'OK') {
+    const wasOffline = hrHealthState.consecutiveFailures >= 2;
+    hrHealthState.consecutiveFailures = 0;
+    hrHealthState.lastStatus = 'OK';
+    hrHealthState.lastError = '';
+    hrHealthState.onlineClients = onlineClients;
+    setOfflineBadge(false);
+    // 断连恢复或有待补传队列时，自动补传离线暂存简历
+    let drainRes = null;
+    if (pendingCount > 0) {
+      drainRes = await drainPendingHrUploadQueue(hrConfig);
+    } else if (wasOffline) {
+      hrHealthState.lastNotifyType = '';
+    }
+    return {
+      online: true,
+      status: 'OK',
+      onlineClients,
+      pendingCount: drainRes ? drainRes.remaining : pendingCount,
+      recoveredCount: drainRes ? drainRes.succeeded : 0,
+    };
+  }
+
+  hrHealthState.consecutiveFailures++;
+  hrHealthState.lastStatus = status;
+  hrHealthState.lastError = errorMsg;
+
+  if (hrHealthState.consecutiveFailures >= 2 || status === 'AUTH_EXPIRED') {
+    setOfflineBadge(true);
+    notifyDesktop(
+      status,
+      status === 'AUTH_EXPIRED' ? '舒氧 BOSS 助手：人事系统登录已过期' : '舒氧 BOSS 助手：无法连接总控人事系统',
+      errorMsg
+    );
+  }
+
+  return {
+    online: false,
+    status,
+    error: errorMsg,
+    consecutiveFailures: hrHealthState.consecutiveFailures,
+    pendingCount,
+  };
+}
+
+// 跨机并发防重锁：抢占
+async function claimBossLock(hrConfig, params) {
+  const base = cleanBaseUrl(hrConfig?.baseUrl);
+  try {
+    const res = await fetchWithTimeout(
+      `${base}/api/recruiting/boss-locks/claim`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lock_key: params.lockKey,
+          lock_type: params.lockType || 'greet',
+          job_key: params.jobKey || '',
+          owner_machine: params.ownerMachine || hrConfig?.clientId || 'PC-unknown',
+          ttl_ms: params.ttlMs || 10 * 60 * 1000,
+        }),
+      },
+      5000
+    );
+    // 总控尚未部署多机锁接口时（404），兼容放行，不阻断现有业务
+    if (res.status === 404) {
+      return { acquired: true, unsupported: true };
+    }
+    if (res.status === 401) {
+      setOfflineBadge(true);
+      notifyDesktop('AUTH_EXPIRED', '舒氧 BOSS 助手：人事系统登录已过期', '抢占多机防重锁失败（401），请重新登录人事系统');
+      return { acquired: false, offline: true, status: 'AUTH_EXPIRED', error: '人事系统登录已过期（401）' };
+    }
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.success === false) {
+      return { acquired: false, offline: true, status: 'SERVER_ERROR', error: json.error || `HTTP ${res.status}` };
+    }
+    return {
+      acquired: Boolean(json.acquired),
+      reason: json.reason || '',
+      ownerMachine: json.owner_machine || '',
+    };
+  } catch (err) {
+    setOfflineBadge(true);
+    notifyDesktop(
+      'NETWORK_UNREACHABLE',
+      '舒氧 BOSS 助手：无法连接总控人事系统',
+      `多机防重锁请求失败（${base}），请检查总控服务是否在线`
+    );
+    return {
+      acquired: false,
+      offline: true,
+      status: 'NETWORK_UNREACHABLE',
+      error: `无法连接总控（${base}）`,
+    };
+  }
+}
+
+// 跨机并发防重锁：完成转永久防重(done) 或 异常释放(abort)
+async function releaseBossLock(hrConfig, params) {
+  const base = cleanBaseUrl(hrConfig?.baseUrl);
+  try {
+    await fetchWithTimeout(
+      `${base}/api/recruiting/boss-locks/release`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lock_key: params.lockKey,
+          owner_machine: params.ownerMachine || hrConfig?.clientId || 'PC-unknown',
+          result: params.result || 'done',
+        }),
+      },
+      5000
+    );
+  } catch {
+    // 即使释放失败，总控侧也有 TTL 自动过期兜底，不会死锁
+  }
+  return { ok: true };
+}
+
 // ===== 拉取岗位库 =====
 async function fetchHrJobs(hrConfig) {
   const base = cleanBaseUrl(hrConfig?.baseUrl);
   if (isSessionMode(hrConfig)) {
     const month = getCurrentMonthStr();
-    const res = await fetch(`${base}/api/recruiting/jobs?month=${encodeURIComponent(month)}`, {
+    const res = await fetchWithTimeout(`${base}/api/recruiting/jobs?month=${encodeURIComponent(month)}`, {
       method: 'GET',
       credentials: 'include',
     });
@@ -100,10 +402,9 @@ async function fetchHrJobs(hrConfig) {
     return { month: json.month || month, jobs: normalized, active_job_keys: json.active_job_keys || [] };
   }
 
-  // open_api 模式（保留向后兼容）
   const month = getCurrentMonthCompact();
   const url = `${base}/api/open/v1/recruiting/jobs?month=${month}&include_all=true`;
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: 'GET',
     headers: buildHrHeaders(hrConfig, null, false),
   });
@@ -114,19 +415,19 @@ async function fetchHrJobs(hrConfig) {
   return json.data || { month, jobs: [], active_job_keys: [] };
 }
 
-// 在人事系统里按 job_key + 姓名查找已有候选人，用于免重与补传简历
+// 在人事系统里按 job_key + 姓名查找已有候选人，用于免重与严格防覆盖
 async function findExistingHrCandidate(base, jobKey, name) {
-  if (!name) return null;
+  const norm = (s) => String(s || '').replace(/\s+/g, '').trim();
+  const targetName = norm(name);
+  if (!targetName || targetName === '未识别成功' || targetName === '未知姓名') return null;
   const qs = jobKey ? `?job_key=${encodeURIComponent(jobKey)}` : '';
-  const res = await fetch(`${base}/api/recruiting/candidates${qs}`, {
+  const res = await fetchWithTimeout(`${base}/api/recruiting/candidates${qs}`, {
     method: 'GET',
     credentials: 'include',
   });
   if (!res.ok) return null;
   const json = await res.json().catch(() => ({}));
   const list = Array.isArray(json.candidates) ? json.candidates : [];
-  const norm = (s) => String(s || '').replace(/\s+/g, '').trim();
-  const targetName = norm(name);
   return list.find((c) => norm(c.name) === targetName && (!jobKey || c.job_key === jobKey)) || null;
 }
 
@@ -139,7 +440,7 @@ async function ingestCandidateToHr(hrConfig, payload) {
     if (!jobKey) throw new Error('未映射 HR 岗位 job_key');
     if (!candName) throw new Error('候选人姓名为空');
 
-    // 先查重：同岗位同姓名已存在则不重复建档
+    // 先查重：同岗位同姓名已存在则绝不重复建档，也绝不覆盖已有数据
     const existing = await findExistingHrCandidate(base, jobKey, candName);
     if (existing) {
       return {
@@ -166,11 +467,15 @@ async function ingestCandidateToHr(hrConfig, payload) {
       .join('｜');
     form.append('notes', extraNotes);
 
-    const res = await fetch(`${base}/api/recruiting/candidates/upload`, {
-      method: 'POST',
-      credentials: 'include',
-      body: form,
-    });
+    const res = await fetchWithTimeout(
+      `${base}/api/recruiting/candidates/upload`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        body: form,
+      },
+      15000
+    );
     if (res.status === 401) {
       throw new Error('人事系统未登录（请先在浏览器登录人事系统）');
     }
@@ -185,14 +490,17 @@ async function ingestCandidateToHr(hrConfig, payload) {
     };
   }
 
-  // open_api 模式
   const url = `${base}/api/open/v1/recruiting/candidates/ingest`;
   const idemKey = `boss_${payload.external_candidate_id}_${payload.job_key}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: buildHrHeaders(hrConfig, idemKey, true),
-    body: JSON.stringify(payload),
-  });
+  const res = await fetchWithTimeout(
+    url,
+    {
+      method: 'POST',
+      headers: buildHrHeaders(hrConfig, idemKey, true),
+      body: JSON.stringify(payload),
+    },
+    15000
+  );
   const json = await res.json().catch(() => ({}));
   if (!res.ok || json.success === false) {
     throw new Error(json.message || `HTTP ${res.status} (${json.code || 'ERROR'})`);
@@ -200,7 +508,7 @@ async function ingestCandidateToHr(hrConfig, payload) {
   return json.data;
 }
 
-// 从 PDF 简历正文中精准提取候选人真实姓名（优先匹配「姓名：XXX」或独立姓名行，支持按 BOSS 姓氏如「陈女士」精配）
+// 从 PDF 简历正文中精准提取候选人真实姓名（优先匹配「姓名：XXX」或独立姓名行，兼容字间距如「张 三 丰」）
 const RESUME_NON_NAME_WORDS = new Set([
   '个人简历', '求职简历', '简历', '基本信息', '个人资料', '个人信息', '个人简介', '个人优势', '个人总结', '自我评价', '自我介绍',
   '求职意向', '意向岗位', '期望职位', '期望城市', '工作经历', '工作经验', '实习经历', '项目经历', '项目经验', '教育背景', '教育经历',
@@ -229,14 +537,12 @@ function extractNameFromResumeText(resumeText, hintName = '') {
     return true;
   };
 
-  // 1. 显式标签：「姓名：张俊」或「姓 名：江 义 芳」
   const mLabel = raw.match(/姓\s*名\s*[:：]\s*([\u4e00-\u9fa5](?:\s*[\u4e00-\u9fa5]){1,3})/);
   if (mLabel) {
     const compact = mLabel[1].replace(/\s+/g, '');
     if (isPlausibleName(compact)) return compact;
   }
 
-  // 2. 若 BOSS 给了姓氏（例如「陈女士」→「陈」），优先在简历前 1200 字里找以该姓氏开头的独立姓名
   const head = raw.slice(0, 1200);
   const lines = head
     .split(/[\r\n]+/)
@@ -244,9 +550,8 @@ function extractNameFromResumeText(resumeText, hintName = '') {
     .filter(Boolean)
     .slice(0, 35);
 
-  // 把类似「江 义 芳」「张  俊」这种带字间距的独立中文姓名行归一化为「江义芳」「张俊」
   const normalizeSpacedChineseLine = (line) => {
-    const cleaned = line.replace(/[\uE000-\uF8FF]/g, '').trim(); // 去掉 iconfont 私有区符号
+    const cleaned = line.replace(/[\uE000-\uF8FF]/g, '').trim();
     if (/^[\u4e00-\u9fa5](?:\s*[\u4e00-\u9fa5]){1,3}$/.test(cleaned)) {
       return cleaned.replace(/\s+/g, '');
     }
@@ -262,13 +567,11 @@ function extractNameFromResumeText(resumeText, hintName = '') {
     }
   }
 
-  // 3. 查找独立一行的 2-4 字中文姓名（兼容「邱佳婉」「苏忠英」「江 义 芳」）
   for (const line of lines) {
     const spaced = normalizeSpacedChineseLine(line);
     if (spaced && isPlausibleName(spaced)) return spaced;
   }
 
-  // 4. 查找行首紧跟「男/女/岁/手机号/邮箱」的 2-4 字姓名
   for (const line of lines) {
     const mInline = line.match(/^([\u4e00-\u9fa5](?:\s*[\u4e00-\u9fa5]){1,3})\s+(?:男|女|\d{2}岁|1[3-9]\d{9}|[\w.-]+@)/);
     if (mInline) {
@@ -280,19 +583,33 @@ function extractNameFromResumeText(resumeText, hintName = '') {
   return '';
 }
 
-async function patchHrCandidateNameIfNeeded(base, candidate, hintName) {
+// 严格防覆盖改名：仅当原名字是空 / 未识别成功 / X女士 / X先生 等占位符时才补全，绝不覆盖 HR 已维护的真实姓名
+async function patchHrCandidateNameIfNeeded(base, candidate, hintName, isNewlyCreated = false) {
   if (!candidate?.id || !candidate?.resume_text) return candidate?.name || hintName || '';
   const current = String(candidate.name || '').trim();
+  const isPlaceholder =
+    !current ||
+    current === '未识别成功' ||
+    current === '未知姓名' ||
+    current === 'BOSS候选人' ||
+    current === '简历' ||
+    /(先生|女士)$/.test(current);
+  // 已有候选人且名字不是占位符时，严禁修改（防止覆盖 HR 人工改好的姓名）
+  if (!isNewlyCreated && !isPlaceholder) return current;
+
   const pdfName = extractNameFromResumeText(candidate.resume_text, current || hintName);
   if (!pdfName || pdfName === current) return current;
-  // 只要从 PDF 简历正文里提取出了真实全名，一律以简历正文里的真实姓名为准
   try {
-    const res = await fetch(`${base}/api/recruiting/candidates/${encodeURIComponent(candidate.id)}/name`, {
-      method: 'PATCH',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: pdfName }),
-    });
+    const res = await fetchWithTimeout(
+      `${base}/api/recruiting/candidates/${encodeURIComponent(candidate.id)}/name`,
+      {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: pdfName }),
+      },
+      6000
+    );
     if (res.ok) return pdfName;
   } catch {
     // ignore
@@ -300,8 +617,8 @@ async function patchHrCandidateNameIfNeeded(base, candidate, hintName) {
   return current;
 }
 
-// ===== 上传真实 PDF 附件简历（阶段 B：已建档则补传 manual-resume，未建档则 upload 一步到位） =====
-async function uploadMaterialToHr(hrConfig, params) {
+// ===== 上传真实 PDF 附件简历（带多机防重锁 + 严格防覆盖 + 断连离线队列） =====
+async function uploadMaterialToHr(hrConfig, params, opts = {}) {
   const base = cleanBaseUrl(hrConfig?.baseUrl);
   const {
     externalCandidateId,
@@ -315,97 +632,168 @@ async function uploadMaterialToHr(hrConfig, params) {
     filename = 'resume.pdf',
   } = params;
 
-  // 先下载 BOSS 附件 PDF 二进制流
-  let fileBlob = null;
-  if (fileUrl) {
-    const fileRes = await fetch(fileUrl, { credentials: 'include' });
-    if (fileRes.ok) {
-      fileBlob = await fileRes.blob();
-    }
-  }
+  const normName = String(candidateName || '').replace(/\s+/g, '').trim();
+  const lockKey = `upload:${jobKey || 'any'}:${externalCandidateId || normName || filename}`;
+  let lockClaimed = false;
 
-  if (isSessionMode(hrConfig)) {
-    if (!jobKey) throw new Error('该岗位未配置人事系统 job_key 映射');
-    if (!fileBlob || fileBlob.size < 100) throw new Error('未能获取到有效的 PDF 简历文件流');
+  try {
+    if (isSessionMode(hrConfig)) {
+      if (!jobKey) throw new Error('该岗位未配置人事系统 job_key 映射');
 
-    let targetId = hrCandidateId;
-    if (!targetId && candidateName) {
-      const existing = await findExistingHrCandidate(base, jobKey, candidateName);
-      if (existing) targetId = existing.id;
-    }
-
-    // 情况 1：人事系统里已有该候选人 → 直接补传简历附件并触发重解析
-    if (targetId) {
-      const form = new FormData();
-      form.append('resume', fileBlob, filename);
-      const res = await fetch(`${base}/api/recruiting/candidates/${encodeURIComponent(targetId)}/manual-resume`, {
-        method: 'POST',
-        credentials: 'include',
-        body: form,
+      // 1. 跨机抢占上传锁（防 3 台电脑同时上传同一份简历）
+      const lockRes = await claimBossLock(hrConfig, {
+        lockKey,
+        lockType: 'upload',
+        jobKey,
+        ownerMachine: hrConfig?.clientId || 'PC-unknown',
       });
-      if (res.status === 401) throw new Error('人事系统未登录');
+      if (lockRes.offline) {
+        throw new Error(lockRes.error || '无法连接总控人事系统');
+      }
+      if (!lockRes.acquired) {
+        return {
+          action: 'skipped_locked',
+          candidate_id: '',
+          resolved_name: candidateName,
+          detail_url: '/#recruiting',
+        };
+      }
+      lockClaimed = !lockRes.unsupported;
+
+      // 2. 查重 + 严格防覆盖：若人事系统里已有该候选人且已有简历，直接跳过绝不重复上传或修改
+      let existing = null;
+      if (candidateName) {
+        existing = await findExistingHrCandidate(base, jobKey, candidateName);
+      }
+      const targetId = hrCandidateId || existing?.id || '';
+      if (existing) {
+        const alreadyHasResume =
+          (Array.isArray(existing.files) && existing.files.some((f) => f.kind === 'resume')) ||
+          String(existing.resume_text || '').trim().length > 30;
+        if (alreadyHasResume) {
+          if (lockClaimed) await releaseBossLock(hrConfig, { lockKey, result: 'done' });
+          return {
+            action: 'skipped_exists',
+            candidate_id: existing.id,
+            resolved_name: existing.name || candidateName,
+            detail_url: '/#recruiting',
+          };
+        }
+      }
+
+      // 3. 下载 BOSS 附件 PDF 二进制流
+      let fileBlob = null;
+      if (fileUrl) {
+        const fileRes = await fetchWithTimeout(fileUrl, { credentials: 'include' }, 15000);
+        if (fileRes.ok) fileBlob = await fileRes.blob();
+      }
+      if (!fileBlob || fileBlob.size < 100) throw new Error('未能获取到有效的 PDF 简历文件流');
+
+      // 情况 A：人事系统已有空壳档案（无简历）→ 仅补传简历附件，不修改已有字段
+      if (targetId) {
+        const form = new FormData();
+        form.append('resume', fileBlob, filename);
+        const res = await fetchWithTimeout(
+          `${base}/api/recruiting/candidates/${encodeURIComponent(targetId)}/manual-resume`,
+          {
+            method: 'POST',
+            credentials: 'include',
+            body: form,
+          },
+          20000
+        );
+        if (res.status === 401) throw new Error('人事系统未登录（401）');
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || json.success === false) {
+          throw new Error(json.error || json.message || `HTTP ${res.status}`);
+        }
+        const resolvedName = await patchHrCandidateNameIfNeeded(base, json.candidate, candidateName, false);
+        if (lockClaimed) await releaseBossLock(hrConfig, { lockKey, result: 'done' });
+        return { action: 'attached_resume', candidate_id: targetId, resolved_name: resolvedName, detail_url: '/#recruiting' };
+      }
+
+      // 情况 B：尚未建档 → 直接通过 /candidates/upload 连同 PDF 一步建档 + 解析 + 自动 AI 分析
+      const form = new FormData();
+      form.append('job_key', jobKey);
+      const safeInitialName =
+        candidateName &&
+        candidateName !== 'BOSS候选人' &&
+        candidateName !== '简历' &&
+        candidateName !== '未知姓名' &&
+        candidateName !== '未识别成功'
+          ? candidateName
+          : '未识别成功';
+      form.append('name', safeInitialName);
+      form.append('source', 'BOSS直聘');
+      form.append('month', getCurrentMonthStr());
+      form.append('notes', notes || `BOSS直聘自动抓取简历入库${externalCandidateId ? `｜BOSS_ID:${externalCandidateId}` : ''}`);
+      form.append('resume', fileBlob, filename);
+
+      const res = await fetchWithTimeout(
+        `${base}/api/recruiting/candidates/upload`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          body: form,
+        },
+        20000
+      );
+      if (res.status === 401) throw new Error('人事系统未登录（401）');
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.success === false) {
         throw new Error(json.error || json.message || `HTTP ${res.status}`);
       }
-      const resolvedName = await patchHrCandidateNameIfNeeded(base, json.candidate, candidateName);
-      return { action: 'attached_resume', candidate_id: targetId, resolved_name: resolvedName, detail_url: '/#recruiting' };
+      const resolvedName = await patchHrCandidateNameIfNeeded(base, json.candidate, candidateName, true);
+      if (lockClaimed) await releaseBossLock(hrConfig, { lockKey, result: 'done' });
+      return {
+        action: json.reused ? 'skipped_exists' : 'created_with_resume',
+        candidate_id: json.candidate?.id || '',
+        resolved_name: resolvedName || json.candidate?.name || safeInitialName,
+        detail_url: '/#recruiting',
+      };
     }
 
-    // 情况 2：尚未建档 → 直接通过 /candidates/upload 连同 PDF 一步建档 + 解析 + 打分
-    const form = new FormData();
-    form.append('job_key', jobKey);
-    // 如果当前有从对话顶栏拿到的候选人名，先作为兜底传入；上传后若简历正文里解析出真实全名会自动覆盖
-    const safeInitialName =
-      candidateName && candidateName !== 'BOSS候选人' && candidateName !== '简历' && candidateName !== '未知姓名'
-        ? candidateName
-        : '';
-    if (safeInitialName) form.append('name', safeInitialName);
-    form.append('source', 'BOSS直聘');
-    form.append('month', getCurrentMonthStr());
-    form.append('notes', notes || `BOSS直聘自动抓取简历入库${externalCandidateId ? `｜BOSS_ID:${externalCandidateId}` : ''}`);
-    form.append('resume', fileBlob, filename);
+    // open_api 模式
+    let fileBlob = null;
+    if (fileUrl) {
+      const fileRes = await fetchWithTimeout(fileUrl, { credentials: 'include' }, 15000);
+      if (fileRes.ok) fileBlob = await fileRes.blob();
+    }
+    const qs = jobKey ? `?job_key=${encodeURIComponent(jobKey)}` : '';
+    const url = `${base}/api/open/v1/recruiting/candidates/by-external/boss_zhipin/${encodeURIComponent(externalCandidateId)}/materials${qs}`;
 
-    const res = await fetch(`${base}/api/recruiting/candidates/upload`, {
-      method: 'POST',
-      credentials: 'include',
-      body: form,
-    });
-    if (res.status === 401) throw new Error('人事系统未登录');
+    const form = new FormData();
+    form.append('material_kind', materialKind);
+    form.append('reanalyze', 'true');
+    if (materialText) form.append('material_text', materialText.slice(0, 30000));
+    if (fileBlob) form.append('material_file', fileBlob, filename);
+
+    const idemKey = `mat_${externalCandidateId}_${jobKey || 'any'}_${Date.now()}`;
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: buildHrHeaders(hrConfig, idemKey, false),
+        body: form,
+      },
+      20000
+    );
     const json = await res.json().catch(() => ({}));
     if (!res.ok || json.success === false) {
-      throw new Error(json.error || json.message || `HTTP ${res.status}`);
+      throw new Error(json.message || `HTTP ${res.status} (${json.code || 'ERROR'})`);
     }
-    const resolvedName = await patchHrCandidateNameIfNeeded(base, json.candidate, candidateName);
-    return {
-      action: 'created_with_resume',
-      candidate_id: json.candidate?.id || '',
-      resolved_name: resolvedName || json.candidate?.name || candidateName,
-      detail_url: '/#recruiting',
-    };
+    return json.data;
+  } catch (err) {
+    if (lockClaimed) {
+      await releaseBossLock(hrConfig, { lockKey, result: 'abort' });
+    }
+    // 总控网络/401/5xx 失败时自动加入离线待补传队列，确保绝不丢简历
+    const msg = err?.message || String(err);
+    if (!opts.skipEnqueueOnFail && /Failed to fetch|abort|无法连接|未登录|401|HTTP 5/i.test(msg)) {
+      await enqueuePendingHrUpload(params, msg);
+    }
+    throw err;
   }
-
-  // open_api 模式
-  const qs = jobKey ? `?job_key=${encodeURIComponent(jobKey)}` : '';
-  const url = `${base}/api/open/v1/recruiting/candidates/by-external/boss_zhipin/${encodeURIComponent(externalCandidateId)}/materials${qs}`;
-
-  const form = new FormData();
-  form.append('material_kind', materialKind);
-  form.append('reanalyze', 'true');
-  if (materialText) form.append('material_text', materialText.slice(0, 30000));
-  if (fileBlob) form.append('material_file', fileBlob, filename);
-
-  const idemKey = `mat_${externalCandidateId}_${jobKey || 'any'}_${Date.now()}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: buildHrHeaders(hrConfig, idemKey, false),
-    body: form,
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok || json.success === false) {
-    throw new Error(json.message || `HTTP ${res.status} (${json.code || 'ERROR'})`);
-  }
-  return json.data;
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -441,6 +829,34 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg?.type === 'HR_LOGIN') {
     loginHrSystem(msg.hrConfig, msg.username, msg.password)
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (msg?.type === 'HR_HEARTBEAT') {
+    sendHrHeartbeat(msg.hrConfig, msg.clientMeta)
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (msg?.type === 'HR_RETRY_PENDING_QUEUE') {
+    drainPendingHrUploadQueue(msg.hrConfig)
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (msg?.type === 'HR_CLAIM_LOCK') {
+    claimBossLock(msg.hrConfig, msg.params)
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (msg?.type === 'HR_RELEASE_LOCK') {
+    releaseBossLock(msg.hrConfig, msg.params)
       .then((data) => sendResponse({ ok: true, data }))
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;

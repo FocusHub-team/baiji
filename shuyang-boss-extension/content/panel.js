@@ -413,6 +413,16 @@
         <div class="sy-tab" data-tab="hr">HR同步</div>
       </div>
 
+      <!-- 总控人事系统断连强提醒横幅（全页签置顶可见） -->
+      <div id="sy-hr-offline-banner" class="sy-hidden" style="background:#fef0f0;border-bottom:1px solid #fbc4c4;color:#f56c6c;padding:7px 10px;font-size:11px;line-height:1.45">
+        <div id="sy-hr-offline-msg" style="font-weight:600;margin-bottom:4px">无法连接总控人事系统</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button id="sy-btn-hr-reconnect" type="button" class="sy-btn" style="padding:2px 7px;font-size:11px;color:#409eff;border-color:#b3d8ff">立即重连</button>
+          <button id="sy-btn-hr-banner-open" type="button" class="sy-btn" style="padding:2px 7px;font-size:11px">打开人事系统</button>
+          <button id="sy-btn-hr-retry-queue" type="button" class="sy-btn sy-hidden" style="padding:2px 7px;font-size:11px;color:#e6a23c;border-color:#f5dab1">补传待发简历(0)</button>
+        </div>
+      </div>
+
       <div class="sy-body">
         <!-- Tab 1: 一键执行 -->
         <div id="sy-tab-run">
@@ -664,6 +674,7 @@
               <div class="sy-row"><span class="sy-label">Token</span><input id="sy-hr-token" type="password" class="sy-input" placeholder="Bearer 开放接入凭证" /></div>
             </div>
             <div class="sy-row"><span class="sy-label">跟进HR</span><input id="sy-hr-followup" class="sy-input" placeholder="选填，例如：周文莹" /></div>
+            <div class="sy-row"><span class="sy-label">本机标识</span><input id="sy-hr-client-id" class="sy-input" placeholder="自动生成，例如：PC-15727701398（区分3台电脑）" /></div>
             <div class="sy-row">
               <span class="sy-label">入库时机</span>
               <select id="sy-hr-trigger" class="sy-select">
@@ -674,6 +685,9 @@
             </div>
             <div class="sy-row">
               <label class="sy-check-item"><input id="sy-hr-mat" type="checkbox" checked /> 抓到 BOSS 附件简历后自动上传并触发解析打分</label>
+            </div>
+            <div class="sy-row">
+              <label class="sy-check-item"><input id="sy-hr-allow-offline" type="checkbox" /> 总控断连时允许单机继续打招呼（默认关，防3台电脑重复打招呼）</label>
             </div>
             <div class="sy-btn-group" style="margin-top:8px">
               <button id="sy-btn-hr-fetch-jobs" class="sy-btn" style="flex:1;color:#409eff;border-color:#b3d8ff">检测登录态并拉取岗位</button>
@@ -998,6 +1012,7 @@
         maxGreetPerJob,
         risk: store.risk,
         account,
+        hrSync: store.hrSync,
         greetedKeys: store.greetedKeys,
       });
     });
@@ -1091,6 +1106,7 @@
             maxGreetPerJob: perJobGreet,
             risk: store.risk,
             account: acc,
+            hrSync: store.hrSync,
             greetedKeys: store.greetedKeys,
           });
         }
@@ -1107,6 +1123,7 @@
       maxGreetPerJob: perJobGreet,
       risk: store.risk,
       account: acc,
+      hrSync: store.hrSync,
       greetedKeys: store.greetedKeys,
     });
   }
@@ -1195,8 +1212,14 @@
     setVal('sy-hr-appid', h.appId || 'boss-rpa-sync');
     setVal('sy-hr-token', h.token || '');
     setVal('sy-hr-followup', h.followupHr || '');
+    if (!h.clientId) {
+      const acc = store.accounts.find((a) => a.id === store.activeAccountId) || store.accounts[0];
+      h.clientId = `PC-${acc?.phone || Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    }
+    setVal('sy-hr-client-id', h.clientId);
     setVal('sy-hr-trigger', h.syncTrigger || 'RESUME');
     setChk('sy-hr-mat', h.autoSyncResumeFile !== false);
+    setChk('sy-hr-allow-offline', Boolean(h.allowOfflineGreeting));
 
     const mapBox = document.getElementById('sy-hr-job-mapping');
     if (!mapBox) return;
@@ -1281,8 +1304,10 @@
       store.hrSync.appId = (document.getElementById('sy-hr-appid')?.value || 'boss-rpa-sync').trim();
       store.hrSync.token = (document.getElementById('sy-hr-token')?.value || '').trim();
       store.hrSync.followupHr = (document.getElementById('sy-hr-followup')?.value || '').trim();
+      store.hrSync.clientId = (document.getElementById('sy-hr-client-id')?.value || '').trim() || store.hrSync.clientId || `PC-${Date.now().toString(36).slice(-4)}`;
       store.hrSync.syncTrigger = document.getElementById('sy-hr-trigger')?.value || 'RESUME';
       store.hrSync.autoSyncResumeFile = Boolean(document.getElementById('sy-hr-mat')?.checked);
+      store.hrSync.allowOfflineGreeting = Boolean(document.getElementById('sy-hr-allow-offline')?.checked);
 
       document.querySelectorAll('.sy-hr-jobkey-input').forEach((el) => {
         const jId = el.getAttribute('data-job-id');
@@ -1300,8 +1325,30 @@
         statusEl.style.color = '#67c23a';
         statusEl.textContent = '人事系统同步配置与岗位 job_key 映射已保存';
       }
+      runHrHeartbeatNow();
       alert('人事系统同步配置已保存');
     });
+
+    // 顶部总控断连横幅按钮与 60 秒定时心跳
+    document.getElementById('sy-btn-hr-reconnect')?.addEventListener('click', () => runHrHeartbeatNow(true));
+    document.getElementById('sy-btn-hr-banner-open')?.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'OPEN_HR_SYSTEM', baseUrl: store.hrSync?.baseUrl || 'http://192.168.110.75:3300' });
+    });
+    document.getElementById('sy-btn-hr-retry-queue')?.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'HR_RETRY_PENDING_QUEUE', hrConfig: store.hrSync }, (resp) => {
+        if (resp?.ok) {
+          alert(`离线待补传队列执行完成：成功补传 ${resp.data.succeeded} 份，剩余 ${resp.data.remaining} 份`);
+          runHrHeartbeatNow(true);
+        } else {
+          alert(`补传失败：${resp?.error || '总控仍未连通'}`);
+        }
+      });
+    });
+
+    if (!runtime.hrHeartbeatTimer) {
+      setTimeout(() => runHrHeartbeatNow(false), 3000);
+      runtime.hrHeartbeatTimer = setInterval(() => runHrHeartbeatNow(false), 60000);
+    }
 
     document.getElementById('sy-btn-hr-fetch-jobs')?.addEventListener('click', () => {
       const statusEl = document.getElementById('sy-hr-conn-status');
@@ -1383,6 +1430,55 @@
         doFetchJobs();
       }
     });
+  }
+
+  function runHrHeartbeatNow(manual = false) {
+    const banner = document.getElementById('sy-hr-offline-banner');
+    const msgEl = document.getElementById('sy-hr-offline-msg');
+    const retryBtn = document.getElementById('sy-btn-hr-retry-queue');
+    if (!store.hrSync?.enabled) {
+      runtime.hrOffline = false;
+      banner?.classList.add('sy-hidden');
+      return;
+    }
+    const acc = store.accounts.find((a) => a.id === store.activeAccountId) || store.accounts[0];
+    if (!store.hrSync.clientId) {
+      store.hrSync.clientId = `PC-${acc?.phone || Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      saveStore();
+    }
+    const pageTag = window.location.href.includes('recommend') ? 'recommend' : window.location.href.includes('/chat/index') ? 'chat' : 'other';
+    chrome.runtime.sendMessage(
+      {
+        type: 'HR_HEARTBEAT',
+        hrConfig: store.hrSync,
+        clientMeta: { clientId: store.hrSync.clientId, accountPhone: acc?.phone || '', page: pageTag },
+      },
+      (resp) => {
+        const d = resp?.data || {};
+        const pending = d.pendingCount || 0;
+        if (retryBtn) {
+          retryBtn.textContent = `补传待发简历(${pending})`;
+          retryBtn.classList.toggle('sy-hidden', pending <= 0);
+        }
+        if (resp?.ok && d.online) {
+          runtime.hrOffline = false;
+          if (pending > 0) {
+            banner?.classList.remove('sy-hidden');
+            if (msgEl) msgEl.textContent = `总控已连接，当前还有 ${pending} 份离线待补传简历`;
+          } else {
+            banner?.classList.add('sy-hidden');
+          }
+          if (manual) appendLogLine('SUCCESS', 'HR_SYNC', '总控人事系统连接正常');
+        } else {
+          runtime.hrOffline = true;
+          const errText = d.error || resp?.error || `无法连接总控人事系统（${store.hrSync.baseUrl}）`;
+          if (msgEl) {
+            msgEl.textContent = `⚠ ${errText}${!store.hrSync.allowOfflineGreeting ? '（已自动保护暂停跨机打招呼）' : ''}`;
+          }
+          banner?.classList.remove('sy-hidden');
+        }
+      }
+    );
   }
 
   function buildHrIngestPayload(rec, job) {
@@ -1696,6 +1792,37 @@
       return;
     }
     if (!data || data.source !== 'SY_BOSS_WORKER') return;
+
+    if (data.type === 'CLAIM_GREET_LOCK') {
+      const { reqId, lockKey, jobKey } = data.payload || {};
+      const acc = store.accounts.find((a) => a.id === store.activeAccountId) || store.accounts[0];
+      const ownerMachine = store.hrSync?.clientId || `PC-${acc?.phone || 'unknown'}`;
+      chrome.runtime.sendMessage(
+        {
+          type: 'HR_CLAIM_LOCK',
+          hrConfig: store.hrSync,
+          params: { lockKey, lockType: 'greet', jobKey, ownerMachine },
+        },
+        (resp) => {
+          const result = resp?.ok ? resp.data : { acquired: false, offline: true, error: resp?.error || '总控通信异常' };
+          if (result?.offline) runHrHeartbeatNow(false);
+          sendToRecommendFrames('CLAIM_GREET_LOCK_RES', { reqId, result });
+        }
+      );
+      return;
+    }
+
+    if (data.type === 'RELEASE_GREET_LOCK') {
+      const { lockKey, result } = data.payload || {};
+      const acc = store.accounts.find((a) => a.id === store.activeAccountId) || store.accounts[0];
+      const ownerMachine = store.hrSync?.clientId || `PC-${acc?.phone || 'unknown'}`;
+      chrome.runtime.sendMessage({
+        type: 'HR_RELEASE_LOCK',
+        hrConfig: store.hrSync,
+        params: { lockKey, ownerMachine, result: result || 'done' },
+      });
+      return;
+    }
 
     if (data.type === 'LOG') {
       const { level, stage, message, time } = data.payload;

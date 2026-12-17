@@ -906,8 +906,8 @@
     const fromPdf = extractNameFromFilename(previewPdf);
     if (fromPdf) return fromPdf;
 
-    // 4. 确实找不到时如实返回「未知姓名」，绝不从左侧列表瞎抓别人
-    return '未知姓名';
+    // 4. 确实找不到时如实返回「未识别成功」，绝不从左侧列表瞎抓别人
+    return '未识别成功';
   }
 
   window.addEventListener('message', (event) => {

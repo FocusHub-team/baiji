@@ -117,6 +117,8 @@ window.SY_DEFAULTS = {
     appId: 'boss-rpa-sync',
     token: '',
     followupHr: '',
+    clientId: '', // 本机唯一标识（自动生成，如 PC-15727701398）
+    allowOfflineGreeting: false, // 总控断连时默认暂停自动打招呼，防止3台电脑重复打招呼
     syncTrigger: 'RESUME', // RESUME(收到PDF简历一键入库) | GREETED(打招呼后建档) | MATCHED(匹配即建档)
     autoSyncResumeFile: true,
     triggerFeishuPush: false,

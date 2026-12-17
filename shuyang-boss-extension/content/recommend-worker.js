@@ -419,6 +419,24 @@
     return { status: confirmed ? 'DONE' : 'UNCERTAIN' };
   }
 
+  const pendingLockResolvers = new Map();
+
+  function requestGreetLockFromPanel(lockKey, jobKey) {
+    return new Promise((resolve) => {
+      const reqId = `lk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const timer = setTimeout(() => {
+        pendingLockResolvers.delete(reqId);
+        resolve({ acquired: false, offline: true, error: '等待总控防重锁超时' });
+      }, 6500);
+      pendingLockResolvers.set(reqId, (res) => {
+        clearTimeout(timer);
+        pendingLockResolvers.delete(reqId);
+        resolve(res || { acquired: false, offline: true });
+      });
+      postToPanel('CLAIM_GREET_LOCK', { reqId, lockKey, jobKey });
+    });
+  }
+
   async function runSopJobs(config) {
     if (state.running) return;
     state.running = true;
@@ -501,6 +519,35 @@
                 break;
               }
 
+              // 3 台电脑多机协作：打招呼前先向总控抢占跨机防重锁，避免多机重复打招呼同一人
+              const hrSync = config.hrSync || {};
+              const greetLockKey = `greet:${job.hrJobKey || job.id}:${info.geekId || candidateKey}`;
+              let remoteLockClaimed = false;
+              if (hrSync.enabled) {
+                const lockRes = await requestGreetLockFromPanel(greetLockKey, job.hrJobKey || job.id);
+                if (lockRes.offline) {
+                  if (!hrSync.allowOfflineGreeting) {
+                    log('WARN', 'RISK', `无法连接总控人事系统（${lockRes.error || '网络断连'}），已暂停自动打招呼以防多机重复打招呼`);
+                    state.paused = true;
+                    postToPanel('STATE', {
+                      running: true,
+                      paused: true,
+                      captchaAlert: `无法连接总控人事系统（${lockRes.error || '断连'}），已暂停打招呼防多机撞车`,
+                    });
+                    if (!(await waitWhilePaused())) break;
+                    continue;
+                  }
+                } else if (!lockRes.acquired) {
+                  greetedSet.add(candidateKey);
+                  renderCardBadge(cardEl, evalRes, true);
+                  greetNote = `他机已处理(${lockRes.ownerMachine || '其他电脑'})`;
+                  log('INFO', 'LOCK', `「${info.name}」已被其他电脑打过招呼或正在处理，跳过防重`);
+                  continue;
+                } else {
+                  remoteLockClaimed = !lockRes.unsupported;
+                }
+              }
+
               const res = await greetViaCardOrDialog(cardEl, risk);
               totalBrowsed++;
               if (res.status === 'DONE') {
@@ -510,17 +557,22 @@
                 greetedSet.add(candidateKey);
                 renderCardBadge(cardEl, evalRes, true);
                 greetNote = '已确认打招呼';
+                if (remoteLockClaimed) postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, result: 'done' });
                 log('SUCCESS', 'GREET', `已向「${info.name}」确认打招呼（今日 ${todayGreeted}/${dailyLimit}）`);
               } else if (res.status === 'CONTACTED') {
                 greetedSet.add(candidateKey);
                 renderCardBadge(cardEl, evalRes, true);
                 greetNote = '平台已沟通';
+                if (remoteLockClaimed) postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, result: 'done' });
                 log('INFO', 'GREET', `「${info.name}」平台已显示沟通过，跳过`);
               } else if (res.status === 'UNCERTAIN') {
+                if (remoteLockClaimed) postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, result: 'abort' });
                 log('WARN', 'RISK', `向「${info.name}」点击后未收到明确回执，已自动暂停请人工核对`);
                 state.paused = true;
                 postToPanel('STATE', { running: true, paused: true, captchaAlert: `向「${info.name}」打招呼未确认回执，请人工核对` });
                 if (!(await waitWhilePaused())) break;
+              } else if (remoteLockClaimed) {
+                postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, result: 'abort' });
               }
 
               // 拟人随机等待 + 打招呼后冷却 + 批次休息
@@ -592,6 +644,12 @@
   window.addEventListener('message', (event) => {
     const data = event.data;
     if (!data || data.source !== 'SY_BOSS_PANEL') return;
+
+    if (data.type === 'CLAIM_GREET_LOCK_RES' && data.payload?.reqId) {
+      const fn = pendingLockResolvers.get(data.payload.reqId);
+      if (fn) fn(data.payload.result);
+      return;
+    }
 
     // 仅在真正包含推荐牛人卡片或岗位选择器的 frame 内响应执行
     const hasRecommendDom =

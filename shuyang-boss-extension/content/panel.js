@@ -432,11 +432,10 @@
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:4px">
               <div class="sy-card-title" style="margin-bottom:0">① 当前 BOSS 账号与今日额度</div>
               <div style="display:flex;gap:4px;flex-shrink:0">
-                <button id="sy-btn-detect-acc" class="sy-btn" style="padding:2px 6px;font-size:11px">识别账号</button>
-                <button id="sy-btn-manage-acc" class="sy-btn" style="padding:2px 6px;font-size:11px">管理账号</button>
+                <button id="sy-btn-add-acc-top" type="button" class="sy-btn" style="padding:2px 6px;font-size:11px;color:#409eff;border-color:#b3d8ff">+ 新增</button>
+                <button id="sy-btn-manage-acc" type="button" class="sy-btn" style="padding:2px 6px;font-size:11px">修改账号</button>
               </div>
             </div>
-            <div id="sy-detected-acc-tip" style="font-size:11px;color:#67c23a;margin-bottom:6px">正在自动识别当前登录账号...</div>
             <div class="sy-row">
               <select id="sy-account-select" class="sy-select" style="flex:1"></select>
               <button id="sy-btn-reset-quota" class="sy-btn" style="padding:4px 7px" title="将今日已打招呼计数清零">清零</button>
@@ -450,14 +449,14 @@
               <span id="sy-quota-text" style="display:none">0 / 80</span>
             </div>
 
-            <!-- 账号增删改面板（点击「管理账号」展开） -->
+            <!-- 账号增删改面板（点击「+ 新增」或「修改账号」展开） -->
             <div id="sy-account-editor" class="sy-hidden" style="margin-top:8px;padding:8px;background:#f8f9fa;border:1px solid #e4e7ed;border-radius:3px">
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
                 <span style="font-size:12px;font-weight:600;color:#303133">编辑 / 新增 BOSS 账号</span>
                 <button id="sy-btn-add-acc" type="button" class="sy-btn" style="padding:2px 7px;font-size:11px;color:#409eff;border-color:#b3d8ff">+ 新增账号</button>
               </div>
               <div class="sy-row"><span class="sy-label" style="min-width:58px">账号名称</span><input id="sy-acc-edit-name" class="sy-input" placeholder="例如：BOSS账号④" /></div>
-              <div class="sy-row"><span class="sy-label" style="min-width:58px">手机号</span><input id="sy-acc-edit-phone" class="sy-input" placeholder="11位手机号，用于自动识别" /></div>
+              <div class="sy-row"><span class="sy-label" style="min-width:58px">手机号</span><input id="sy-acc-edit-phone" class="sy-input" placeholder="填写该 BOSS 账号手机号" /></div>
               <div class="sy-row"><span class="sy-label" style="min-width:58px">绑定HR</span><input id="sy-acc-edit-hr" list="sy-hr-followup-datalist" class="sy-input" placeholder="如：周文莹 / 邓小连 / 谭晶" /></div>
               <datalist id="sy-hr-followup-datalist"></datalist>
               <div class="sy-row"><span class="sy-label" style="min-width:58px">每日额度</span><input id="sy-acc-edit-limit" type="number" class="sy-input" min="1" max="9999" placeholder="例如：80 或 100" /></div>
@@ -718,7 +717,7 @@
       store.accounts.forEach((a) => {
         const opt = document.createElement('option');
         opt.value = a.id;
-        opt.textContent = `${a.name} (${a.phone || '未填手机号'})`;
+        opt.textContent = `${a.name} (${a.phone || '未填手机号'})${a.followupHr ? ' · ' + a.followupHr : ''}`;
         if (a.id === store.activeAccountId) opt.selected = true;
         accSelect.appendChild(opt);
       });
@@ -749,13 +748,6 @@
     const accSelect = document.getElementById('sy-account-select');
     accSelect.addEventListener('change', () => {
       store.activeAccountId = accSelect.value;
-      // 若已识别出当前 BOSS 登录人，自动记忆绑定，下次登录该账号直接自动切换
-      const bindKey = detectedUser.uid || detectedUser.name;
-      if (bindKey) {
-        if (!store.accountBindings) store.accountBindings = {};
-        store.accountBindings[bindKey] = accSelect.value;
-        updateDetectedTip(true);
-      }
       saveStore();
       syncAccountEditorInputs();
       updateStatsUI();
@@ -789,8 +781,10 @@
       if (!box.classList.contains('sy-hidden')) syncAccountEditorInputs();
     });
 
-    // 新增账号
-    document.getElementById('sy-btn-add-acc')?.addEventListener('click', () => {
+    // 新增账号（顶部按钮与编辑区按钮共用）
+    const addNewAccountHandler = () => {
+      const box = document.getElementById('sy-account-editor');
+      if (box) box.classList.remove('sy-hidden');
       const idx = store.accounts.length + 1;
       const newAcc = {
         id: `acc_${Date.now()}`,
@@ -805,10 +799,12 @@
       store.activeAccountId = newAcc.id;
       saveStore();
       renderAccountsUI();
-      document.getElementById('sy-acc-edit-phone')?.focus();
-    });
+      document.getElementById('sy-acc-edit-name')?.focus();
+    };
+    document.getElementById('sy-btn-add-acc')?.addEventListener('click', addNewAccountHandler);
+    document.getElementById('sy-btn-add-acc-top')?.addEventListener('click', addNewAccountHandler);
 
-    // 保存账号修改（名称、手机号、每日额度）
+    // 保存账号修改（名称、手机号、绑定HR、每日额度）
     document.getElementById('sy-btn-save-acc')?.addEventListener('click', () => {
       const acc = store.accounts.find((a) => a.id === store.activeAccountId);
       if (!acc) return;
@@ -826,7 +822,6 @@
       acc.dailyLimit = limitVal;
       saveStore();
       renderAccountsUI();
-      updateDetectedTip(detectedUser.matched);
       appendLogLine('SUCCESS', 'ACCOUNT', `已保存账号「${acc.name} (${acc.phone || '无手机号'})」，绑定HR：${acc.followupHr || '未指定'}，每日额度 ${acc.dailyLimit}`);
       alert(`已保存账号：${acc.name}（绑定HR：${acc.followupHr || '未指定'}，每日额度 ${acc.dailyLimit}）`);
     });
@@ -844,11 +839,6 @@
       store.activeAccountId = store.accounts[0].id;
       saveStore();
       renderAccountsUI();
-      updateDetectedTip(false);
-    });
-
-    document.getElementById('sy-btn-detect-acc').addEventListener('click', () => {
-      detectCurrentBossAccount();
     });
 
     // 渲染岗位列表（支持新增/修改/删除）
@@ -1052,7 +1042,6 @@
     initHrSyncEvents();
     initBatchSchedulerUI();
     appendLogLine('INFO', 'READY', '舒氧 SOP 助手已就绪，请在「推荐牛人」页面点击「一键启动 SOP」');
-    detectCurrentBossAccount();
   }
 
   function updateScheduleStatusText(msg) {
@@ -1634,124 +1623,6 @@
     document.getElementById('sy-btn-stop-resume')?.addEventListener('click', () => {
       window.postMessage({ source: 'SY_BOSS_PANEL', type: 'STOP_EXTRACT_RESUME' }, '*');
     });
-  }
-
-  function matchAccountByPhone(rawPhone) {
-    const p = String(rawPhone || '').replace(/\s+/g, '');
-    if (!p) return null;
-    // 完整手机号匹配
-    let found = store.accounts.find((a) => a.phone === p);
-    if (found) return found;
-    // 脱敏手机号匹配（如 178****2062）
-    const m = p.match(/^(\d{3})\*+(\d{4})$/);
-    if (m) {
-      found = store.accounts.find((a) => a.phone.startsWith(m[1]) && a.phone.endsWith(m[2]));
-      if (found) return found;
-    }
-    // 仅尾号4位匹配
-    const tail = p.match(/(\d{4})$/);
-    if (tail) {
-      const cands = store.accounts.filter((a) => a.phone.endsWith(tail[1]));
-      if (cands.length === 1) return cands[0];
-    }
-    return null;
-  }
-
-  function updateDetectedTip(isBound) {
-    const tipEl = document.getElementById('sy-detected-acc-tip');
-    if (!tipEl) return;
-    const acc = store.accounts.find((a) => a.id === store.activeAccountId);
-    if (!detectedUser.name && !detectedUser.phone && !detectedUser.uid) {
-      tipEl.style.color = '#e6a23c';
-      tipEl.textContent = '未识别到当前 BOSS 登录信息，可手动选择上方账号或点击「重新识别」';
-      return;
-    }
-    const who = [detectedUser.name, detectedUser.phone].filter(Boolean).join(' / ') || detectedUser.uid;
-    if (isBound && acc) {
-      tipEl.style.color = '#67c23a';
-      tipEl.textContent = `已自动识别登录账号：${who} → ${acc.name} (${acc.phone})`;
-    } else {
-      tipEl.style.color = '#409eff';
-      tipEl.textContent = `检测到当前登录：${who}（首次请核对一次下方账号，后续自动记住）`;
-    }
-  }
-
-  async function detectCurrentBossAccount() {
-    const tipEl = document.getElementById('sy-detected-acc-tip');
-    if (tipEl) {
-      tipEl.style.color = '#909399';
-      tipEl.textContent = '正在自动识别当前登录账号...';
-    }
-
-    let uid = '';
-    let name = '';
-    let phone = '';
-
-    // 1. 优先调用 BOSS 同源用户信息接口读取登录账号
-    const endpoints = [
-      '/wapi/zpuser/wap/getUserInfo.json',
-      '/wapi/zpboss/h5/boss/userInfo.json',
-      '/wapi/zpCommon/data/getUserInfo.json',
-    ];
-    for (const url of endpoints) {
-      try {
-        const res = await fetch(url, { credentials: 'include' });
-        if (!res.ok) continue;
-        const json = await res.json();
-        const d = json?.zpData || json?.data || {};
-        if (!uid) uid = String(d.userId || d.uid || d.encryptUserId || d.bossId || '');
-        if (!name) name = String(d.name || d.trueName || d.nickName || d.showName || '');
-        if (!phone) phone = String(d.mobile || d.phone || d.phoneNumber || d.account || '');
-        if (phone || (uid && name)) break;
-      } catch {
-        // ignore and try next endpoint
-      }
-    }
-
-    // 2. DOM 兜底读取右上角/侧边栏招聘者姓名
-    if (!name) {
-      const domSelectors = [
-        '.user-nav .label-name',
-        '.nav-figure .label-name',
-        '.boss-info .name',
-        '.user-info .name',
-        '.header-user .name',
-      ];
-      for (const sel of domSelectors) {
-        const txt = (document.querySelector(sel)?.textContent || '').trim();
-        if (txt && txt.length <= 16) {
-          name = txt;
-          break;
-        }
-      }
-    }
-
-    detectedUser = { uid, name, phone, matched: false };
-
-    // 3. 自动匹配到 3 个预设账号之一
-    let matchedAcc = matchAccountByPhone(phone);
-    if (!matchedAcc && store.accountBindings) {
-      const boundId = store.accountBindings[uid] || store.accountBindings[name];
-      if (boundId) {
-        matchedAcc = store.accounts.find((a) => a.id === boundId) || null;
-      }
-    }
-
-    if (matchedAcc) {
-      detectedUser.matched = true;
-      store.activeAccountId = matchedAcc.id;
-      const accSelect = document.getElementById('sy-account-select');
-      if (accSelect) accSelect.value = matchedAcc.id;
-      saveStore();
-      updateStatsUI();
-      updateDetectedTip(true);
-      appendLogLine('SUCCESS', 'ACCOUNT', `已自动识别当前登录账号：${name || phone} → ${matchedAcc.name} (${matchedAcc.phone})`);
-    } else {
-      updateDetectedTip(false);
-      if (name || phone) {
-        appendLogLine('INFO', 'ACCOUNT', `检测到当前登录招聘者「${name || phone}」，请核对上方对应账号（选一次后永久自动识别）`);
-      }
-    }
   }
 
   // 接收 recommend-worker 及 chat-auto-reply 发回的状态、日志与候选人结果

@@ -308,6 +308,7 @@ async function claimBossLock(hrConfig, params) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           lock_key: params.lockKey,
+          alt_lock_keys: Array.isArray(params.altLockKeys) ? params.altLockKeys : [],
           lock_type: params.lockType || 'greet',
           job_key: params.jobKey || '',
           owner_machine: params.ownerMachine || hrConfig?.clientId || 'PC-unknown',
@@ -362,6 +363,7 @@ async function releaseBossLock(hrConfig, params) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           lock_key: params.lockKey,
+          alt_lock_keys: Array.isArray(params.altLockKeys) ? params.altLockKeys : [],
           owner_machine: params.ownerMachine || hrConfig?.clientId || 'PC-unknown',
           result: params.result || 'done',
         }),
@@ -726,6 +728,7 @@ async function uploadMaterialToHr(hrConfig, params, opts = {}) {
       form.append('name', safeInitialName);
       form.append('source', 'BOSS直聘');
       form.append('month', getCurrentMonthStr());
+      if (hrConfig?.followupHr) form.append('followup_hr', String(hrConfig.followupHr).trim());
       form.append('notes', notes || `BOSS直聘自动抓取简历入库${externalCandidateId ? `｜BOSS_ID:${externalCandidateId}` : ''}`);
       form.append('resume', fileBlob, filename);
 

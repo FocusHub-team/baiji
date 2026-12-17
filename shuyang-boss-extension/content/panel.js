@@ -674,7 +674,7 @@
               <div class="sy-row"><span class="sy-label">Token</span><input id="sy-hr-token" type="password" class="sy-input" placeholder="Bearer 开放接入凭证" /></div>
             </div>
             <div class="sy-row"><span class="sy-label">跟进HR</span><input id="sy-hr-followup" class="sy-input" placeholder="选填，例如：周文莹" /></div>
-            <div class="sy-row"><span class="sy-label">本机标识</span><input id="sy-hr-client-id" class="sy-input" placeholder="自动生成，例如：PC-15727701398（区分3台电脑）" /></div>
+            <div class="sy-row"><span class="sy-label">本机标识</span><input id="sy-hr-client-id" class="sy-input" placeholder="自动生成，例如：PC-15727701398（多机唯一标识）" /></div>
             <div class="sy-row">
               <span class="sy-label">入库时机</span>
               <select id="sy-hr-trigger" class="sy-select">
@@ -687,7 +687,7 @@
               <label class="sy-check-item"><input id="sy-hr-mat" type="checkbox" checked /> 抓到 BOSS 附件简历后自动上传并触发解析打分</label>
             </div>
             <div class="sy-row">
-              <label class="sy-check-item"><input id="sy-hr-allow-offline" type="checkbox" /> 总控断连时允许单机继续打招呼（默认关，防3台电脑重复打招呼）</label>
+              <label class="sy-check-item"><input id="sy-hr-allow-offline" type="checkbox" /> 总控断连时允许单机继续打招呼（默认关，防多机重复打招呼）</label>
             </div>
             <div class="sy-btn-group" style="margin-top:8px">
               <button id="sy-btn-hr-fetch-jobs" class="sy-btn" style="flex:1;color:#409eff;border-color:#b3d8ff">检测登录态并拉取岗位</button>
@@ -1140,7 +1140,9 @@
         if (runtime.running || runtime.schedulerPhase === 'GREETING' || runtime.schedulerPhase === 'COLLECTING') return;
         const now = Date.now();
         if (!runtime.nextBatchAt || now >= runtime.nextBatchAt) {
-          const intervalMs = (store.risk?.scheduleIntervalMin || 30) * 60 * 1000;
+          // 加 0~25 秒随机错峰抖动，避免 N 台电脑整点同时打总控
+          const jitterMs = Math.floor(Math.random() * 25000);
+          const intervalMs = (store.risk?.scheduleIntervalMin || 30) * 60 * 1000 + jitterMs;
           runtime.nextBatchAt = now + intervalMs;
           triggerOneScheduledGreetBatch();
         } else {
@@ -1346,8 +1348,10 @@
     });
 
     if (!runtime.hrHeartbeatTimer) {
-      setTimeout(() => runHrHeartbeatNow(false), 3000);
-      runtime.hrHeartbeatTimer = setInterval(() => runHrHeartbeatNow(false), 60000);
+      // 随机 2~7 秒首次报活 + 55~65 秒随机心跳间隔，避免 N 台电脑同时撞峰
+      setTimeout(() => runHrHeartbeatNow(false), 2000 + Math.floor(Math.random() * 5000));
+      const hbInterval = 55000 + Math.floor(Math.random() * 10000);
+      runtime.hrHeartbeatTimer = setInterval(() => runHrHeartbeatNow(false), hbInterval);
     }
 
     document.getElementById('sy-btn-hr-fetch-jobs')?.addEventListener('click', () => {
@@ -1794,14 +1798,14 @@
     if (!data || data.source !== 'SY_BOSS_WORKER') return;
 
     if (data.type === 'CLAIM_GREET_LOCK') {
-      const { reqId, lockKey, jobKey } = data.payload || {};
+      const { reqId, lockKey, jobKey, altLockKeys } = data.payload || {};
       const acc = store.accounts.find((a) => a.id === store.activeAccountId) || store.accounts[0];
       const ownerMachine = store.hrSync?.clientId || `PC-${acc?.phone || 'unknown'}`;
       chrome.runtime.sendMessage(
         {
           type: 'HR_CLAIM_LOCK',
           hrConfig: store.hrSync,
-          params: { lockKey, lockType: 'greet', jobKey, ownerMachine },
+          params: { lockKey, altLockKeys: altLockKeys || [], lockType: 'greet', jobKey, ownerMachine },
         },
         (resp) => {
           const result = resp?.ok ? resp.data : { acquired: false, offline: true, error: resp?.error || '总控通信异常' };
@@ -1813,13 +1817,13 @@
     }
 
     if (data.type === 'RELEASE_GREET_LOCK') {
-      const { lockKey, result } = data.payload || {};
+      const { lockKey, altLockKeys, result } = data.payload || {};
       const acc = store.accounts.find((a) => a.id === store.activeAccountId) || store.accounts[0];
       const ownerMachine = store.hrSync?.clientId || `PC-${acc?.phone || 'unknown'}`;
       chrome.runtime.sendMessage({
         type: 'HR_RELEASE_LOCK',
         hrConfig: store.hrSync,
-        params: { lockKey, ownerMachine, result: result || 'done' },
+        params: { lockKey, altLockKeys: altLockKeys || [], ownerMachine, result: result || 'done' },
       });
       return;
     }

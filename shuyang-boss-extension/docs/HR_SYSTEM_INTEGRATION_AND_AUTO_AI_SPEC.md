@@ -19,10 +19,10 @@
 2. **简历上传后自动触发 AI 深度分析**
    - 当前 `POST /api/recruiting/candidates/upload` 与 `POST /api/recruiting/candidates/:id/manual-resume` 仅做了本地规则初判（`ruleAnalyze`），必须人工点击「▸ 更多操作 → AI分析」才会调大模型评分。
    - **改造目标**：无论是插件自动推送简历，还是 HR 手动上传/补传简历，只要入库时包含有效简历正文（`resume_text`）且系统已配置大模型 Key，**后端自动异步触发 AI 分析并回写最终评分、匹配度与 AI 评语**，无需人工逐个点击。
-3. **三台电脑多机并发锁与防重协调（核心新需求）**
-   - 现场有 **3 台电脑（对应 3 个 BOSS 账号）** 同时运行插件并接入同一台总控人事系统，必须增加 **服务端写入串行锁 + 候选人级幂等锁 + 跨机防重占用锁（带 TTL 过期自动释放）**，避免 3 台电脑同时打招呼同一人、同时上传同一简历造成重复建档、`sql.js` 落盘冲突或重复消耗 AI Token。
-4. **总控断连检测、强提醒与离线兜底机制（核心新需求）**
-   - 当总控人事系统关机、断网、DHCP IP 变化或登录态失效，导致 1 台或全部 3 台电脑连不上总控时，插件与总控侧必须具备**心跳检测 + 醒目横幅/桌面弹窗提醒 + 离线待补传队列 + 飞书失联告警（可选）**，防止业务静默中断或数据丢失。
+3. **N 人 / N 台电脑多机并发锁与防重协调（支持任意水平扩展）**
+   - 现场支持 **任意 N 台电脑（3 台、4 台、10+ 台，对应 N 个不同 BOSS 账号）** 同时运行插件并接入同一台总控人事系统，必须增加 **服务端写入串行锁 + 候选人级幂等锁 + 跨账号双键指纹防重锁（带 TTL 过期自动释放）**，避免多台电脑同时打招呼同一人、同时上传同一简历造成重复建档、`sql.js` 落盘冲突或重复消耗 AI Token。
+4. **总控断连检测、强提醒与离线兜底机制（支持任意 N 端）**
+   - 当总控人事系统关机、断网、DHCP IP 变化或登录态失效，导致 1 台或全部 N 台电脑连不上总控时，插件与总控侧必须具备**心跳检测（内存态不写盘）+ 醒目横幅/桌面弹窗提醒 + 离线待补传队列 + 飞书失联告警（可选）**，防止业务静默中断或数据丢失。
 
 ---
 
@@ -280,29 +280,32 @@ function enqueueAutoAiAnalysis(candidateId, options = {}) {
 
 ---
 
-## 六、核心开发任务 3：三台电脑多机并发锁与防重协调
+## 六、核心开发任务 3：N 人 / N 台电脑多机并发锁与水平扩展设计
 
-> **业务场景**：现场有 **3 台电脑** 分别登录不同 BOSS 账号，同时运行插件并连接**同一台总控人事系统**（端口 `3300`）。由于 `app/db.js` 使用 `sql.js`（内存 SQLite + 整文件落盘），且 3 台电脑可能筛到同一个候选人，必须分层加锁。
+> **业务场景**：现场支持 **任意 N 台电脑（3 人、4 人、10+ 人）** 分别登录不同 BOSS 账号，同时运行插件并连接**同一台总控人事系统**（端口 `3300`）。由于 `app/db.js` 使用 `sql.js`（内存 SQLite + 整文件落盘），且不同 BOSS 账号下同一求职者的 `geekId` 可能不同，必须按以下规范分层加锁并支持 N 端扩展。
 
-### 6.1 三层锁设计
+### 6.1 三层锁与 N 端扩展设计
 
 | 锁层级 | 解决的问题 | 实现位置 | 核心机制 |
 |---|---|---|---|
-| **L1：DB 写入串行锁** | 3 台电脑并发上传 + 后台 AI 分析同时 `saveDb()` 导致文件竞争或事务冲突 | `app/db.js` / `app/recruiting.js` | 所有写库操作通过单一 Promise 链（`withDbWriteLock(fn)`）串行化落盘 |
-| **L2：候选人入库幂等锁** | 两台电脑同时上传同一人或同一份 PDF，导致重复建档、覆盖已有数据或重复扣 AI Token | `app/recruiting.js` | 按 `lockKey = job_key + ':' + normalizeName(name)` 与 `file_sha256` 加内存互斥锁 + 库内原子查重；**严格遵循「只增不覆盖」**：已存在且已有简历时直接返回 `{ success: true, reused: true, candidate }`，**绝不覆盖已有姓名、面试状态、评分或已有附件，也不重复触发 AI 分析** |
-| **L3：跨机 BOSS 操作占用锁（带 TTL）** | 3 台电脑在 BOSS 端同时给同一候选人打招呼或同时抢抓同一简历 | 总控新增 `/api/recruiting/boss-locks/*` + SQLite 表 | 原子抢占（`INSERT OR IGNORE` / 过期接管），带 `expires_at` 防止某台电脑断电死锁 |
+| **L1：DB 写入串行锁** | N 台电脑并发上传 + 后台 AI 分析同时 `saveDb()` 导致文件竞争或事务冲突 | `app/db.js` / `app/recruiting.js` | 所有写库操作通过单一 Promise 链（`withDbWriteLock(fn)`）串行化落盘；**当并发终端超过 10+ 台时，建议平滑替换为原生 `better-sqlite3`（WAL 模式）或 PostgreSQL** |
+| **L2：候选人入库幂等锁** | 多台电脑同时上传同一人或同一份 PDF，导致重复建档、覆盖已有数据或重复扣 AI Token | `app/recruiting.js` | 按 `lockKey = job_key + ':' + normalizeName(name)` 与 `file_sha256` 加内存互斥锁 + 库内原子查重；**严格遵循「只增不覆盖」**：已存在且已有简历时直接返回 `{ success: true, reused: true, candidate }`，**绝不覆盖已有姓名、面试状态、评分或已有附件，也不重复触发 AI 分析** |
+| **L3：跨账号双键防重锁（带 TTL）** | N 个不同 BOSS 账号的 `geekId` 加密串可能不一致，单靠 `geekId` 无法跨账号拦截同一求职者 | 总控新增 `/api/recruiting/boss-locks/*` + SQLite 表 | 每次抢锁同时校验并原子锁定主锁键 `lock_key`（`geekId`）与备用指纹键 `alt_lock_keys`（`姓名|年龄|学历|最近公司前6字`），任意一键命中即拒绝重复打招呼；带 `expires_at` 防止某台电脑断电死锁 |
 
-> **部署运维必做项（防 3 台电脑集体断连）**：作为总控人事服务器的那台电脑，务必在公司路由器中配置 **静态 IP / DHCP 地址保留**（固定内网 IP），避免电脑重启后 DHCP 变更 IP 导致其余两台电脑全部连不上总控。
+> **部署运维必做项（防 N 台电脑集体断连）**：
+> 1. 作为总控人事服务器的那台电脑，务必在公司路由器中配置 **静态 IP / DHCP 地址保留**（固定内网 IP）；
+> 2. N 位 HR 各自使用自己的 `app_users` 账号登录人事系统，上传简历时通过 `followup_hr`（或 `req.user.name`）自动归属跟进人，互不串账；
+> 3. N 人同时传简历时，AI 队列遇大模型 `429 Rate Limit` 或超时需执行**指数退避重试**（5s → 15s → 30s，最多 3 次）。
 
 ### 6.2 跨机防重锁数据表与接口契约（总控人事系统新增）
 
 #### 数据表 `boss_sync_locks`（在 `recruiting.ensureSchema()` 中自动建表）
 ```sql
 CREATE TABLE IF NOT EXISTS boss_sync_locks (
-  lock_key TEXT PRIMARY KEY,          -- 例如: "greet:<job_key>:<boss_geek_id_or_name>" 或 "upload:<job_key>:<name>"
+  lock_key TEXT PRIMARY KEY,          -- 例如: "greet:<job_key>:id:<geekId>" 或 "greet:<job_key>:fp:<姓名|年龄|学历|公司前6字>"
   lock_type TEXT NOT NULL,            -- 'greet' | 'upload'
   job_key TEXT NOT NULL DEFAULT '',
-  owner_machine TEXT NOT NULL,        -- 客户端标识，如 "PC-1_17875722062"
+  owner_machine TEXT NOT NULL,        -- 客户端唯一标识，如 "PC-17875722062"（支持任意 N 台）
   status TEXT NOT NULL DEFAULT 'locked', -- 'locked'(处理中) | 'done'(已完成，永久防重)
   expires_at INTEGER NOT NULL,        -- 毫秒时间戳（status='locked' 时默认 10 分钟；status='done' 时设为长期/永不过期）
   created_at INTEGER NOT NULL,
@@ -312,27 +315,29 @@ CREATE INDEX IF NOT EXISTS idx_boss_sync_locks_expires ON boss_sync_locks(expire
 ```
 
 #### 新增接口（挂在 `/api/recruiting/boss-locks`，复用 `requireAuthApi`）
-1. **抢占锁：`POST /api/recruiting/boss-locks/claim`**
+1. **抢占锁（支持双键原子抢占）：`POST /api/recruiting/boss-locks/claim`**
    - 请求体：
      ```json
      {
-       "lock_key": "greet:custom_224511c2:d4a4f2e94295c60c",
+       "lock_key": "greet:custom_224511c2:id:d4a4f2e94295c60c",
+       "alt_lock_keys": ["greet:custom_224511c2:fp:张三|28|本科|杭州某服饰"],
        "lock_type": "greet",
        "job_key": "custom_224511c2",
-       "owner_machine": "PC-1_17875722062",
+       "owner_machine": "PC-17875722062",
        "ttl_ms": 600000
      }
      ```
-   - 服务端逻辑（需在 `withDbWriteLock` 内执行）：
-     - 查询 `lock_key`：
-       - 不存在 → 插入 `status='locked'`，返回 `{ success: true, acquired: true }`；
-       - 已存在且 `status='done'` → 返回 `{ success: true, acquired: false, reason: 'already_done', owner_machine }`；
-       - 已存在且 `status='locked'` 且 `expires_at > now` 且 `owner_machine !== req.owner_machine` → 返回 `{ success: true, acquired: false, reason: 'locked_by_other', owner_machine, expires_at }`；
-       - 已存在且 `expires_at <= now`（前一台电脑崩溃超时）或同机重入 → 接管/续期锁，返回 `{ success: true, acquired: true, taken_over: true }`。
+   - 服务端逻辑（需在 `withDbWriteLock` 单事务内执行）：
+     - 将 `[lock_key, ...alt_lock_keys]` 合并为 `allKeys`（去重非空）：
+     - 先检查 `allKeys` 中**任意一个键**：
+       - 若存在 `status='done'` → 返回 `{ success: true, acquired: false, reason: 'already_done', owner_machine }`；
+       - 若存在 `status='locked'` 且 `expires_at > now` 且 `owner_machine !== req.owner_machine` → 返回 `{ success: true, acquired: false, reason: 'locked_by_other', owner_machine, expires_at }`；
+     - 若全部未冲突（不存在 / 已过期 / 同机重入）→ 在同一事务内将 `allKeys` 全部 `INSERT OR REPLACE` 为 `status='locked'`，返回 `{ success: true, acquired: true }`。
 2. **完成转永久防重 / 释放锁：`POST /api/recruiting/boss-locks/release`**
-   - 请求体：`{ "lock_key": "...", "owner_machine": "...", "result": "done" | "abort" }`
-   - `result === 'done'`：更新 `status='done'`（长期防重，另外两台电脑永不再重复打招呼/重复上传）；
-   - `result === 'abort'`（例如打招呼失败或中途取消）：直接 `DELETE` 释放该锁，允许后续重试。
+   - 请求体：`{ "lock_key": "...", "alt_lock_keys": ["..."], "owner_machine": "...", "result": "done" | "abort" }`
+   - 同时对 `[lock_key, ...alt_lock_keys]` 生效：
+     - `result === 'done'`：全部更新 `status='done'`（长期防重，另外 N-1 台电脑永不再重复打招呼/重复上传）；
+     - `result === 'abort'`（例如打招呼失败或中途取消）：全部 `DELETE` 释放，允许后续重试。
 
 ---
 
@@ -340,11 +345,12 @@ CREATE INDEX IF NOT EXISTS idx_boss_sync_locks_expires ON boss_sync_locks(expire
 
 > **业务场景**：当总控人事系统所在电脑关机、重启、断网、局域网 DHCP 换了 IP，或浏览器 `hr_token` 过期导致**连不上总控**时，不能静默失败，必须第一时间提醒操作员并保护数据不丢失。
 
-### 7.1 总控侧：健康检查与多机心跳监控
+### 7.1 总控侧：健康检查与 N 端动态心跳监控（内存态，不写盘）
 在 `app/recruiting.js`（或 `app/server.js`）新增：
 1. **轻量化心跳接口：`POST /api/recruiting/clients/heartbeat`**
-   - 请求体：`{ "client_id": "PC-1_17875722062", "account_phone": "17875722062", "page": "recommend|chat", "pending_uploads": 0 }`
-   - 服务端在内存 Map（及可选 `boss_client_heartbeats` 表）记录每台电脑的 `last_seen_at`、`ip`、`pending_uploads`，并返回：
+   - 请求体：`{ "client_id": "PC-17875722062", "account_phone": "17875722062", "page": "recommend|chat", "pending_uploads": 0 }`
+   - **重要性能约束**：客户端心跳仅保存在服务端**内存 `Map`** 中（`clientHeartbeats.set(client_id, { last_seen_at, ip, account_phone, pending_uploads })`），**严禁每次心跳调用 `saveDb()` 写磁盘**，确保 N 台电脑每分钟报活零磁盘压力。
+   - 返回动态统计（不硬编码台数）：
      ```json
      {
        "success": true,
@@ -352,17 +358,18 @@ CREATE INDEX IF NOT EXISTS idx_boss_sync_locks_expires ON boss_sync_locks(expire
        "db_ready": true,
        "ai_enabled": true,
        "ai_queue_length": 1,
-       "online_clients": 3
+       "online_clients": 4,
+       "total_registered_clients": 4
      }
      ```
 2. **总控页面在线状态展示 & 失联告警（可选）**：
-   - 在人事系统「招聘管理」顶部展示 `已连接 BOSS 端：X / 3 台`；
+   - 在人事系统「招聘管理」顶部动态展示 `在线 BOSS 端：X / 已注册 Y 台`（支持任意 N 台）；
    - 若某台已注册电脑超过 `10 分钟` 无心跳，或 `online_clients === 0`（全部失联），在页面标红提示；如开启了飞书通知（`OUTBOUND_NOTIFICATIONS_ENABLED === 'true'`），可向运维/HR 群发送一次去重失联提醒（30 分钟内同故障不重复刷屏）。
 
-### 7.2 插件侧（3 台电脑）：断连检测 + 三级强提醒 + 离线队列
+### 7.2 插件侧（N 台电脑通用）：错峰心跳 + 三级强提醒 + 离线队列
 
-1. **定时心跳检测**：
-   - 插件开启「启用自动推送至人事系统」后，每 **60 秒** 调一次 `POST /api/recruiting/clients/heartbeat`（单次超时 `5 秒`），并在每次抢锁/上传简历前做连通校验。
+1. **随机错峰心跳检测**：
+   - 插件开启「启用自动推送至人事系统」后，每 **55~65 秒**（带随机抖动）调一次 `POST /api/recruiting/clients/heartbeat`（单次超时 `5.5 秒`），分批打招呼启动也带 `0~25 秒` 随机错峰，避免 N 台电脑整点同时撞峰。
 2. **故障精准分类与三级提醒**（连续失败 **2 次** 立即触发）：
    - **错误分类**：
      - `NETWORK_UNREACHABLE`（`Failed to fetch` / 超时）：提示 **「无法连接总控人事系统（请检查总控电脑是否开机、局域网是否连通、IP 是否变化）」**；

@@ -421,7 +421,7 @@
 
   const pendingLockResolvers = new Map();
 
-  function requestGreetLockFromPanel(lockKey, jobKey) {
+  function requestGreetLockFromPanel(lockKey, jobKey, altLockKeys = []) {
     return new Promise((resolve) => {
       const reqId = `lk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const timer = setTimeout(() => {
@@ -433,7 +433,7 @@
         pendingLockResolvers.delete(reqId);
         resolve(res || { acquired: false, offline: true });
       });
-      postToPanel('CLAIM_GREET_LOCK', { reqId, lockKey, jobKey });
+      postToPanel('CLAIM_GREET_LOCK', { reqId, lockKey, jobKey, altLockKeys });
     });
   }
 
@@ -519,12 +519,21 @@
                 break;
               }
 
-              // 3 台电脑多机协作：打招呼前先向总控抢占跨机防重锁，避免多机重复打招呼同一人
+              // N 台电脑多机协作：打招呼前向总控抢占双键防重锁（geekId + 跨账号候选人指纹），避免不同 BOSS 账号重复打招呼同一人
               const hrSync = config.hrSync || {};
-              const greetLockKey = `greet:${job.hrJobKey || job.id}:${info.geekId || candidateKey}`;
+              const jobScope = job.hrJobKey || job.id;
+              const greetLockKey = `greet:${jobScope}:id:${info.geekId || candidateKey}`;
+              const normFp = (s) => String(s || '').replace(/\s+/g, '').trim();
+              const fpPart = [
+                normFp(info.name),
+                evalRes.extracted.age || '',
+                normFp(evalRes.extracted.education),
+                normFp(info.recentCompany).slice(0, 6),
+              ].join('|');
+              const altLockKeys = normFp(info.name) ? [`greet:${jobScope}:fp:${fpPart}`] : [];
               let remoteLockClaimed = false;
               if (hrSync.enabled) {
-                const lockRes = await requestGreetLockFromPanel(greetLockKey, job.hrJobKey || job.id);
+                const lockRes = await requestGreetLockFromPanel(greetLockKey, jobScope, altLockKeys);
                 if (lockRes.offline) {
                   if (!hrSync.allowOfflineGreeting) {
                     log('WARN', 'RISK', `无法连接总控人事系统（${lockRes.error || '网络断连'}），已暂停自动打招呼以防多机重复打招呼`);
@@ -557,22 +566,22 @@
                 greetedSet.add(candidateKey);
                 renderCardBadge(cardEl, evalRes, true);
                 greetNote = '已确认打招呼';
-                if (remoteLockClaimed) postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, result: 'done' });
+                if (remoteLockClaimed) postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, altLockKeys, result: 'done' });
                 log('SUCCESS', 'GREET', `已向「${info.name}」确认打招呼（今日 ${todayGreeted}/${dailyLimit}）`);
               } else if (res.status === 'CONTACTED') {
                 greetedSet.add(candidateKey);
                 renderCardBadge(cardEl, evalRes, true);
                 greetNote = '平台已沟通';
-                if (remoteLockClaimed) postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, result: 'done' });
+                if (remoteLockClaimed) postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, altLockKeys, result: 'done' });
                 log('INFO', 'GREET', `「${info.name}」平台已显示沟通过，跳过`);
               } else if (res.status === 'UNCERTAIN') {
-                if (remoteLockClaimed) postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, result: 'abort' });
+                if (remoteLockClaimed) postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, altLockKeys, result: 'abort' });
                 log('WARN', 'RISK', `向「${info.name}」点击后未收到明确回执，已自动暂停请人工核对`);
                 state.paused = true;
                 postToPanel('STATE', { running: true, paused: true, captchaAlert: `向「${info.name}」打招呼未确认回执，请人工核对` });
                 if (!(await waitWhilePaused())) break;
               } else if (remoteLockClaimed) {
-                postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, result: 'abort' });
+                postToPanel('RELEASE_GREET_LOCK', { lockKey: greetLockKey, altLockKeys, result: 'abort' });
               }
 
               // 拟人随机等待 + 打招呼后冷却 + 批次休息

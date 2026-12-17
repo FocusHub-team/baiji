@@ -630,42 +630,60 @@
           </div>
         </div>
 
-        <!-- Tab 4: HR 系统开放 API 对接 -->
+        <!-- Tab 4: 舒氧人事系统（3300）直连同步 -->
         <div id="sy-tab-hr" class="sy-hidden">
           <div class="sy-card">
-            <div class="sy-card-title">舒氧智能 HR 系统开放 API 配置</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <div class="sy-card-title" style="margin-bottom:0">舒氧人事系统直连配置</div>
+              <button id="sy-btn-open-hr" type="button" class="sy-btn" style="padding:2px 7px;font-size:11px;color:#409eff;border-color:#b3d8ff">打开人事系统登录</button>
+            </div>
             <div class="sy-row">
               <label class="sy-check-item">
                 <input id="sy-hr-enable" type="checkbox" />
-                <span style="font-weight:600;color:#1f2d3d">启用自动同步至 HR 系统</span>
+                <span style="font-weight:600;color:#1f2d3d">启用自动推送至人事系统</span>
               </label>
             </div>
-            <div class="sy-row"><span class="sy-label">HR地址</span><input id="sy-hr-url" class="sy-input" placeholder="http://192.168.110.75:3300" /></div>
-            <div class="sy-row"><span class="sy-label">App-Id</span><input id="sy-hr-appid" class="sy-input" placeholder="boss-rpa-sync" /></div>
-            <div class="sy-row"><span class="sy-label">Token</span><input id="sy-hr-token" type="password" class="sy-input" placeholder="Bearer 开放接入凭证（本地加密态保存）" /></div>
+            <div class="sy-row"><span class="sy-label">系统地址</span><input id="sy-hr-url" class="sy-input" placeholder="http://192.168.110.75:3300" /></div>
+            <div class="sy-row">
+              <span class="sy-label">对接模式</span>
+              <select id="sy-hr-mode" class="sy-select">
+                <option value="session">直连人事系统（复用浏览器登录态，推荐）</option>
+                <option value="open_api">开放 API 模式（需 Bearer Token）</option>
+              </select>
+            </div>
+            <div id="sy-hr-session-login-box" style="margin:6px 0;padding:7px 8px;background:#f8f9fa;border:1px solid #e4e7ed;border-radius:3px">
+              <div style="font-size:11px;color:#606266;margin-bottom:5px">已在当前 Chrome 登录人事系统可直接拉取岗位；若未登录可在此快捷登录：</div>
+              <div class="sy-row" style="margin-bottom:4px">
+                <input id="sy-hr-login-user" class="sy-input" placeholder="人事系统账号" style="flex:1" />
+                <input id="sy-hr-login-pass" type="password" class="sy-input" placeholder="密码" style="flex:1" />
+                <button id="sy-btn-hr-login" type="button" class="sy-btn" style="padding:4px 8px;color:#409eff;border-color:#b3d8ff">登录</button>
+              </div>
+            </div>
+            <div id="sy-hr-openapi-box" class="sy-hidden">
+              <div class="sy-row"><span class="sy-label">App-Id</span><input id="sy-hr-appid" class="sy-input" placeholder="boss-rpa-sync" /></div>
+              <div class="sy-row"><span class="sy-label">Token</span><input id="sy-hr-token" type="password" class="sy-input" placeholder="Bearer 开放接入凭证" /></div>
+            </div>
             <div class="sy-row"><span class="sy-label">跟进HR</span><input id="sy-hr-followup" class="sy-input" placeholder="选填，例如：周文莹" /></div>
             <div class="sy-row">
-              <span class="sy-label">建档时机</span>
+              <span class="sy-label">入库时机</span>
               <select id="sy-hr-trigger" class="sy-select">
-                <option value="MATCHED">6要素匹配通过即自动建档（阶段A）</option>
-                <option value="GREETED">仅打招呼成功后自动建档</option>
+                <option value="RESUME">仅收到 PDF 简历时连同附件一键入库（推荐）</option>
+                <option value="GREETED">打招呼后先建档，收到简历再补传 PDF</option>
+                <option value="MATCHED">6要素匹配通过即建档，收到简历再补传 PDF</option>
               </select>
             </div>
             <div class="sy-row">
-              <label class="sy-check-item"><input id="sy-hr-mat" type="checkbox" checked /> 收到简历附件后自动补传（阶段B）</label>
-            </div>
-            <div class="sy-row">
-              <label class="sy-check-item"><input id="sy-hr-feishu" type="checkbox" /> 建档时触发飞书群推送（默认关防刷屏）</label>
+              <label class="sy-check-item"><input id="sy-hr-mat" type="checkbox" checked /> 抓到 BOSS 附件简历后自动上传并触发解析打分</label>
             </div>
             <div class="sy-btn-group" style="margin-top:8px">
-              <button id="sy-btn-hr-fetch-jobs" class="sy-btn" style="flex:1;color:#409eff;border-color:#b3d8ff">测试连接并拉取HR岗位</button>
+              <button id="sy-btn-hr-fetch-jobs" class="sy-btn" style="flex:1;color:#409eff;border-color:#b3d8ff">检测登录态并拉取岗位</button>
               <button id="sy-btn-save-hr" class="sy-btn sy-btn-primary" style="flex:1">保存HR配置</button>
             </div>
             <div id="sy-hr-conn-status" style="margin-top:6px;font-size:11px;color:#909399"></div>
           </div>
 
           <div class="sy-card">
-            <div class="sy-card-title">SOP 岗位 → HR 系统唯一 job_key 映射（防重名歧义）</div>
+            <div class="sy-card-title">SOP 岗位 → 人事系统 job_key 映射</div>
             <div id="sy-hr-job-mapping" style="display:flex;flex-direction:column;gap:8px"></div>
           </div>
         </div>
@@ -1151,6 +1169,12 @@
     }
   }
 
+  function toggleHrModeBoxes(mode) {
+    const isOpen = mode === 'open_api';
+    document.getElementById('sy-hr-openapi-box')?.classList.toggle('sy-hidden', !isOpen);
+    document.getElementById('sy-hr-session-login-box')?.classList.toggle('sy-hidden', isOpen);
+  }
+
   function renderHrSyncEditor() {
     if (!store.hrSync) {
       store.hrSync = JSON.parse(JSON.stringify(window.SY_DEFAULTS.hrSync));
@@ -1166,12 +1190,13 @@
     };
     setChk('sy-hr-enable', h.enabled);
     setVal('sy-hr-url', h.baseUrl || 'http://192.168.110.75:3300');
+    setVal('sy-hr-mode', h.apiMode || 'session');
+    toggleHrModeBoxes(h.apiMode || 'session');
     setVal('sy-hr-appid', h.appId || 'boss-rpa-sync');
     setVal('sy-hr-token', h.token || '');
     setVal('sy-hr-followup', h.followupHr || '');
-    setVal('sy-hr-trigger', h.syncTrigger || 'MATCHED');
+    setVal('sy-hr-trigger', h.syncTrigger || 'RESUME');
     setChk('sy-hr-mat', h.autoSyncResumeFile !== false);
-    setChk('sy-hr-feishu', Boolean(h.triggerFeishuPush));
 
     const mapBox = document.getElementById('sy-hr-job-mapping');
     if (!mapBox) return;
@@ -1182,7 +1207,7 @@
       const wrap = document.createElement('div');
       wrap.style.cssText = 'border:1px solid #ebeef5;border-radius:3px;padding:6px 8px;background:#fafafa';
       if (cachedJobs.length) {
-        const opts = ['<option value="">-- 请选择 HR 岗位 (job_key) --</option>']
+        const opts = ['<option value="">-- 请选择人事系统岗位 (job_key) --</option>']
           .concat(
             cachedJobs.map(
               (hj) =>
@@ -1199,7 +1224,7 @@
       } else {
         wrap.innerHTML = `
           <div style="font-size:12px;font-weight:600;margin-bottom:4px">${j.jobName}</div>
-          <input class="sy-input sy-hr-jobkey-input" data-job-id="${j.id}" value="${j.hrJobKey || ''}" placeholder="请先点上方拉取HR岗位，或手动填 job_key" />
+          <input class="sy-input sy-hr-jobkey-input" data-job-id="${j.id}" value="${j.hrJobKey || ''}" placeholder="请先点上方「检测登录态并拉取岗位」" />
         `;
       }
       mapBox.appendChild(wrap);
@@ -1207,16 +1232,57 @@
   }
 
   function initHrSyncEvents() {
+    document.getElementById('sy-hr-mode')?.addEventListener('change', (e) => {
+      toggleHrModeBoxes(e.target.value);
+    });
+
+    document.getElementById('sy-btn-open-hr')?.addEventListener('click', () => {
+      const baseUrl = (document.getElementById('sy-hr-url')?.value || 'http://192.168.110.75:3300').trim();
+      chrome.runtime.sendMessage({ type: 'OPEN_HR_SYSTEM', baseUrl });
+    });
+
+    document.getElementById('sy-btn-hr-login')?.addEventListener('click', () => {
+      const statusEl = document.getElementById('sy-hr-conn-status');
+      const baseUrl = (document.getElementById('sy-hr-url')?.value || 'http://192.168.110.75:3300').trim();
+      const username = (document.getElementById('sy-hr-login-user')?.value || '').trim();
+      const password = document.getElementById('sy-hr-login-pass')?.value || '';
+      if (!username || !password) {
+        if (statusEl) {
+          statusEl.style.color = '#f56c6c';
+          statusEl.textContent = '请输入人事系统的账号和密码';
+        }
+        return;
+      }
+      if (statusEl) {
+        statusEl.style.color = '#409eff';
+        statusEl.textContent = '正在登录人事系统...';
+      }
+      chrome.runtime.sendMessage({ type: 'HR_LOGIN', hrConfig: { baseUrl, apiMode: 'session' }, username, password }, (resp) => {
+        if (!resp?.ok) {
+          if (statusEl) {
+            statusEl.style.color = '#f56c6c';
+            statusEl.textContent = `登录失败：${resp?.error || '请检查账号密码或系统地址'}`;
+          }
+          return;
+        }
+        if (statusEl) {
+          statusEl.style.color = '#67c23a';
+          statusEl.textContent = `登录成功（${resp.data?.name || username}），正在自动拉取岗位...`;
+        }
+        document.getElementById('sy-btn-hr-fetch-jobs')?.click();
+      });
+    });
+
     document.getElementById('sy-btn-save-hr')?.addEventListener('click', () => {
       if (!store.hrSync) store.hrSync = JSON.parse(JSON.stringify(window.SY_DEFAULTS.hrSync));
       store.hrSync.enabled = Boolean(document.getElementById('sy-hr-enable')?.checked);
       store.hrSync.baseUrl = (document.getElementById('sy-hr-url')?.value || 'http://192.168.110.75:3300').trim();
+      store.hrSync.apiMode = document.getElementById('sy-hr-mode')?.value || 'session';
       store.hrSync.appId = (document.getElementById('sy-hr-appid')?.value || 'boss-rpa-sync').trim();
       store.hrSync.token = (document.getElementById('sy-hr-token')?.value || '').trim();
       store.hrSync.followupHr = (document.getElementById('sy-hr-followup')?.value || '').trim();
-      store.hrSync.syncTrigger = document.getElementById('sy-hr-trigger')?.value || 'MATCHED';
+      store.hrSync.syncTrigger = document.getElementById('sy-hr-trigger')?.value || 'RESUME';
       store.hrSync.autoSyncResumeFile = Boolean(document.getElementById('sy-hr-mat')?.checked);
-      store.hrSync.triggerFeishuPush = Boolean(document.getElementById('sy-hr-feishu')?.checked);
 
       document.querySelectorAll('.sy-hr-jobkey-input').forEach((el) => {
         const jId = el.getAttribute('data-job-id');
@@ -1232,61 +1298,90 @@
       const statusEl = document.getElementById('sy-hr-conn-status');
       if (statusEl) {
         statusEl.style.color = '#67c23a';
-        statusEl.textContent = 'HR 同步配置与岗位 job_key 映射已保存';
+        statusEl.textContent = '人事系统同步配置与岗位 job_key 映射已保存';
       }
-      alert('HR 同步配置已保存');
+      alert('人事系统同步配置已保存');
     });
 
     document.getElementById('sy-btn-hr-fetch-jobs')?.addEventListener('click', () => {
       const statusEl = document.getElementById('sy-hr-conn-status');
+      const apiMode = document.getElementById('sy-hr-mode')?.value || 'session';
       const hrCfg = {
+        apiMode,
         baseUrl: (document.getElementById('sy-hr-url')?.value || 'http://192.168.110.75:3300').trim(),
         appId: (document.getElementById('sy-hr-appid')?.value || 'boss-rpa-sync').trim(),
         token: (document.getElementById('sy-hr-token')?.value || '').trim(),
       };
-      if (!hrCfg.token) {
+      if (apiMode === 'open_api' && !hrCfg.token) {
         if (statusEl) {
           statusEl.style.color = '#f56c6c';
-          statusEl.textContent = '请先填写 HR 开放接入 Bearer Token';
+          statusEl.textContent = '开放 API 模式请先填写 Bearer Token';
         }
         return;
       }
       if (statusEl) {
         statusEl.style.color = '#409eff';
-        statusEl.textContent = '正在连接 HR 系统并拉取可接入岗位...';
+        statusEl.textContent = '正在检测人事系统登录态并拉取岗位库...';
       }
-      chrome.runtime.sendMessage({ type: 'HR_FETCH_JOBS', hrConfig: hrCfg }, (resp) => {
-        if (!resp?.ok) {
-          if (statusEl) {
-            statusEl.style.color = '#f56c6c';
-            statusEl.textContent = `连接失败：${resp?.error || '请确认 HR 服务端已部署 /api/open/v1 接口且网络可达'}`;
+
+      const doFetchJobs = (userPrefix = '') => {
+        chrome.runtime.sendMessage({ type: 'HR_FETCH_JOBS', hrConfig: hrCfg }, (resp) => {
+          if (!resp?.ok) {
+            if (statusEl) {
+              statusEl.style.color = '#f56c6c';
+              statusEl.textContent = `连接失败：${resp?.error || '请确认人事系统已启动且地址可达'}`;
+            }
+            return;
           }
-          return;
-        }
-        const jobs = resp.data?.jobs || [];
-        store.hrSync.hrJobsCache = jobs;
-        // 自动按岗位名/别名预匹配唯一 job_key
-        store.jobs.forEach((j) => {
-          if (j.hrJobKey) return;
-          const baseName = j.jobName.split('（')[0].trim();
-          const cands = jobs.filter(
-            (hj) =>
-              hj.job_name === j.jobName ||
-              hj.job_name === baseName ||
-              (Array.isArray(hj.aliases) && hj.aliases.some((al) => al.includes(baseName) || j.jobName.includes(al)))
-          );
-          if (cands.length === 1) {
-            j.hrJobKey = cands[0].job_key;
-            j.hrRequisitionId = cands[0].requisition_id || '';
+          const jobs = resp.data?.jobs || [];
+          store.hrSync.hrJobsCache = jobs;
+          // 自动按岗位名/别名预匹配唯一 job_key
+          store.jobs.forEach((j) => {
+            if (j.hrJobKey) return;
+            const baseName = j.jobName.split('（')[0].trim();
+            const cands = jobs.filter(
+              (hj) =>
+                hj.job_name === j.jobName ||
+                hj.job_name === baseName ||
+                (hj.job_name && hj.job_name.includes(baseName)) ||
+                (Array.isArray(hj.aliases) && hj.aliases.some((al) => al.includes(baseName) || j.jobName.includes(al)))
+            );
+            if (cands.length === 1) {
+              j.hrJobKey = cands[0].job_key;
+              j.hrRequisitionId = cands[0].requisition_id || '';
+            }
+          });
+          saveStore();
+          renderHrSyncEditor();
+          if (statusEl) {
+            statusEl.style.color = '#67c23a';
+            statusEl.textContent = `${userPrefix}连接成功！已拉取 ${jobs.length} 个岗位，请核对下方映射后点「保存HR配置」`;
           }
         });
-        saveStore();
-        renderHrSyncEditor();
-        if (statusEl) {
-          statusEl.style.color = '#67c23a';
-          statusEl.textContent = `连接成功！已拉取 ${jobs.length} 个 HR 岗位，请核对下方 job_key 映射后点保存`;
-        }
-      });
+      };
+
+      if (apiMode === 'session') {
+        chrome.runtime.sendMessage({ type: 'HR_CHECK_SESSION', hrConfig: hrCfg }, (sResp) => {
+          if (!sResp?.ok) {
+            if (statusEl) {
+              statusEl.style.color = '#f56c6c';
+              statusEl.textContent = `无法连接人事系统（${hrCfg.baseUrl}）：${sResp?.error || '网络不可达'}`;
+            }
+            return;
+          }
+          if (!sResp.data?.loggedIn) {
+            if (statusEl) {
+              statusEl.style.color = '#e6a23c';
+              statusEl.textContent = '当前浏览器尚未登录人事系统：请点右上角「打开人事系统登录」或在上方输入账号密码登录';
+            }
+            return;
+          }
+          const who = sResp.data.user?.name ? `已登录（${sResp.data.user.name}）· ` : '';
+          doFetchJobs(who);
+        });
+      } else {
+        doFetchJobs();
+      }
     });
   }
 
@@ -1313,7 +1408,7 @@
         salary: rec.salary || '',
         expected_role: rec.expectedRole || job.jobName,
         resume_text: (rec.resumeText || '').slice(0, 30000),
-        notes: `舒氧SOP插件自动初筛：${rec.passedCount}/6（${rec.matchedRuleDesc || ''}）${rec.greeted ? '，已打招呼' : ''}`,
+        notes: `舒氧SOP插件初筛：${rec.passedCount}/6（${rec.matchedRuleDesc || ''}）${rec.greeted ? '，已打招呼' : ''}`,
         boss_job_title: rec.bossJobTitle || job.bossJobTitle || job.jobName,
         greeted_at: rec.greetedAt || (rec.greeted ? new Date().toISOString() : null),
       },
@@ -1326,8 +1421,11 @@
 
   function autoSyncCandidateToHr(rec) {
     const h = store.hrSync;
-    if (!h?.enabled || !h?.token) return;
+    if (!h?.enabled) return;
+    if ((h.apiMode || 'session') === 'open_api' && !h.token) return;
     if (!rec.matched) return;
+    // 若设为 RESUME（仅收到 PDF 简历时一键入库），则不在打招呼/初筛阶段提前建空壳档
+    if ((h.syncTrigger || 'RESUME') === 'RESUME') return;
     if (h.syncTrigger === 'GREETED' && !rec.greeted) return;
 
     const job = store.jobs.find((j) => j.id === rec.jobId || j.jobName === rec.jobName);
@@ -1572,32 +1670,21 @@
             (it) =>
               `<div style="margin-top:3px">• <strong>${it.candidateName}</strong> ${
                 it.ok
-                  ? `<a href="${it.fileUrl}" target="_blank" style="color:#409eff">已拿到(${(it.fileSizeBytes / 1024).toFixed(0)}KB)</a>`
+                  ? `<a href="${it.fileUrl}" target="_blank" style="color:#409eff">已拿到(${(it.fileSizeBytes / 1024).toFixed(0)}KB)</a>${
+                      it.hrPushed === true
+                        ? ' <span style="color:#67c23a;font-weight:600">[已入库人事系统]</span>'
+                        : it.hrPushError
+                        ? ` <span style="color:#f56c6c">[入库失败:${it.hrPushError}]</span>`
+                        : ''
+                    }`
                   : `<span style="color:#909399">${it.previewPdf || it.message}</span>`
               }</div>`
           )
           .join('');
-        const diagJson = JSON.stringify(
-          (r.items || []).slice(0, 3).map((it) => ({
-            name: it.candidateName,
-            ok: it.ok,
-            previewPdf: it.previewPdf,
-            foundCardText: it.foundCardText,
-            dialogSelectors: it.dialogSelectors,
-            detectedUrls: it.detectedUrls,
-          })),
-          null,
-          2
-        );
         out.innerHTML = `
           <div style="font-weight:600;margin-bottom:4px">${r.summary}</div>
           ${itemsHtml}
-          <button id="sy-btn-copy-diag" type="button" class="sy-btn" style="padding:2px 8px;font-size:11px;margin-top:6px">复制诊断结果</button>
         `;
-        document.getElementById('sy-btn-copy-diag')?.addEventListener('click', () => {
-          navigator.clipboard?.writeText(diagJson);
-          alert('诊断结果已复制，粘贴发给我即可');
-        });
       }
       return;
     }

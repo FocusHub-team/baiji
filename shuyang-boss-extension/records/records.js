@@ -152,9 +152,9 @@ function renderTable() {
 
 function syncSingleRecordToHr(rec, silent = false) {
   return new Promise((resolve) => {
-    const h = fullStore.hrSync;
-    if (!h?.token) {
-      if (!silent) alert('请先在 BOSS 页面右侧插件的「HR同步」标签页填写 HR 地址、Bearer Token 并拉取绑定岗位 job_key');
+    const h = fullStore.hrSync || { apiMode: 'session', baseUrl: 'http://192.168.110.75:3300' };
+    if ((h.apiMode || 'session') === 'open_api' && !h.token) {
+      if (!silent) alert('当前为开放 API 模式，请先在插件「HR同步」页填写 Bearer Token');
       return resolve({ ok: false, error: '未配置 HR Token' });
     }
     const jobs = fullStore.jobs || [];
@@ -317,8 +317,8 @@ document.getElementById('btn-sync-all-hr').addEventListener('click', async () =>
     alert('当前筛选列表没有待同步的「匹配通过」候选人');
     return;
   }
-  if (!fullStore.hrSync?.token) {
-    alert('请先在 BOSS 页面右侧插件的「HR同步」标签页填写 Token 并完成岗位 job_key 映射');
+  if ((fullStore.hrSync?.apiMode || 'session') === 'open_api' && !fullStore.hrSync?.token) {
+    alert('当前为开放 API 模式，请先在插件「HR同步」页填写 Token 并完成岗位 job_key 映射');
     return;
   }
   if (!confirm(`确定将当前 ${targets.length} 位「匹配通过」的候选人批量同步至 HR 系统吗？`)) return;

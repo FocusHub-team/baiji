@@ -715,8 +715,15 @@
           // 4. 如果有「对方想发送附件简历给您，您是否同意」，先自动点「同意」再抓取 PDF
           await acceptPendingResumeCard();
 
-          const rep = await extractCurrentChatAttachmentResume(name, previewPdf);
+          const realName =
+            (!isInvalidCandidateName(name) && !/(先生|女士)$/.test(name) ? name : '') ||
+            extractRealChatCandidateName(itemEl, previewPdf);
+          const rep = await extractCurrentChatAttachmentResume(realName, previewPdf);
           rep.previewPdf = previewPdf;
+          const finalCandidateName =
+            (isInvalidCandidateName(realName) || /(先生|女士)$/.test(realName) ? extractNameFromFilename(rep.filename) : '') ||
+            realName;
+          rep.candidateName = finalCandidateName;
           results.push(rep);
 
           if (rep.ok) {
@@ -724,25 +731,43 @@
             const realGeekId = rep.geekId || itemGeekId;
             if (realGeekId) collectedSet.add(realGeekId);
             collectedSet.add(key);
-            collectedSet.add(`name:${name}`);
-            await markResumeCollected(store, key, realGeekId, name);
+            collectedSet.add(`name:${finalCandidateName}`);
+            await markResumeCollected(store, key, realGeekId, finalCandidateName);
 
-            if (store.hrSync?.enabled && store.hrSync?.token) {
-              const matchedRec = (store.records || []).find((r) => r.name === name);
+            const hrEnabled = Boolean(store.hrSync?.enabled) && ((store.hrSync?.apiMode || 'session') !== 'open_api' || Boolean(store.hrSync?.token));
+            if (hrEnabled && store.hrSync?.autoSyncResumeFile !== false) {
+              const matchedRec = (store.records || []).find((r) => r.name === finalCandidateName || r.name === name);
               const matchedJob =
                 sopJobs.find((j) => j.id === matchedRec?.jobId) ||
                 sopJobs.find((j) => matchesConfiguredSopJob(rawText, [j]));
-              chrome.runtime.sendMessage({
-                type: 'HR_UPLOAD_MATERIAL',
-                hrConfig: store.hrSync,
-                params: {
-                  externalCandidateId: realGeekId || matchedRec?.externalCandidateId || key.replace(/^chat_id_/, ''),
-                  jobKey: matchedJob?.hrJobKey || '',
-                  materialKind: 'resume',
-                  fileUrl: rep.fileUrl,
-                  filename: previewPdf || rep.filename || `${name}_简历.pdf`,
-                },
+              const hrResp = await new Promise((resolve) => {
+                chrome.runtime.sendMessage(
+                  {
+                    type: 'HR_UPLOAD_MATERIAL',
+                    hrConfig: store.hrSync,
+                    params: {
+                      externalCandidateId: realGeekId || matchedRec?.externalCandidateId || key.replace(/^chat_id_/, ''),
+                      hrCandidateId: matchedRec?.hrCandidateId || '',
+                      candidateName: finalCandidateName,
+                      jobKey: matchedJob?.hrJobKey || '',
+                      notes: matchedRec
+                        ? `舒氧SOP初筛：${matchedRec.passedCount}/6（${matchedRec.matchedRuleDesc || ''}）｜BOSS直聘自动抓取`
+                        : `BOSS直聘自动抓取附件简历（${matchedJob?.jobName || ''}）`,
+                      materialKind: 'resume',
+                      fileUrl: rep.fileUrl,
+                      filename: previewPdf || rep.filename || `${name}_简历.pdf`,
+                    },
+                  },
+                  (r) => resolve(r)
+                );
               });
+              if (hrResp?.ok) {
+                rep.hrPushed = true;
+                rep.message = `${rep.message} · 已入库人事系统`;
+              } else {
+                rep.hrPushed = false;
+                rep.hrPushError = hrResp?.error || '推送失败';
+              }
             }
           }
           await sleep(500);
@@ -774,6 +799,115 @@
       batchRunning = false;
       batchStopRequested = false;
     }
+  }
+
+  function isInvalidCandidateName(s) {
+    const t = String(s || '').trim();
+    if (!t || t.length < 2 || t.length > 10) return true;
+    if (
+      /^(昨天|前天|今天|刚刚|未知|全部|未读|新招呼|沟通中|已约面|已获取简历|已交换电话|已交换微信|交换电话|交换微信|收藏|更多|在线简历|置顶|展开|收起|招聘规范|我的客服|面试|招聘数据|账号权益|消息|互动|推荐牛人|职位管理|搜索|\d+)$/.test(
+        t
+      )
+    ) {
+      return true;
+    }
+    if (/^\d{1,2}[:月\/-]\d{1,2}/.test(t)) return true;
+    if (/^(星期|周)[一二三四五六日天]$/.test(t)) return true;
+    if (/(电话|微信|简历|面试|招呼|沟通|职位|数据|权益|客服|规范|更多|全部|未读)/.test(t)) return true;
+    return false;
+  }
+
+  function extractNameFromFilename(filename) {
+    const base = String(filename || '')
+      .replace(/\.(pdf|docx?)$/i, '')
+      .replace(/(个人简历|最新简历|的简历|简历|求职简历|应聘|附件).*/g, '')
+      .split(/[-_—–\s|+]+/)[0]
+      .trim();
+    if (!isInvalidCandidateName(base) && /^[\u4e00-\u9fa5·]{2,5}$/.test(base)) return base;
+    return '';
+  }
+
+  function extractRealChatCandidateName(_activeLeft, previewPdf = '') {
+    // 动态计算左侧聊天列表的右边界，严格只在「右侧对话区域」内找候选人姓名，绝不碰左侧列表
+    const chatListEl = document.querySelector('.user-list, .chat-user-list, .friend-list, .geek-list');
+    const chatListRight = chatListEl ? chatListEl.getBoundingClientRect().right : 420;
+    const minRightX = Math.max(360, chatListRight + 5);
+
+    const isInRightPane = (el) => {
+      if (!el.offsetParent || el.closest('#sy-boss-panel')) return false;
+      if (el.closest('.user-list, .chat-user-list, .friend-list, .geek-list')) return false;
+      const r = el.getBoundingClientRect();
+      return r.left >= minRightX && r.width > 0 && r.height > 0;
+    };
+
+    // 1. 锚点 A：右侧对话区顶部的「在线简历」按钮，取同一水平行（±28px）最左侧的候选人姓名
+    const onlineBtn = Array.from(document.querySelectorAll('a, button, span, div')).find((el) => {
+      if (!isInRightPane(el) || el.children.length > 2) return false;
+      const r = el.getBoundingClientRect();
+      if (r.top < 40 || r.top > 240) return false;
+      return (el.textContent || '').replace(/\s+/g, '').trim() === '在线简历';
+    });
+
+    if (onlineBtn) {
+      const btnRect = onlineBtn.getBoundingClientRect();
+      const btnCy = (btnRect.top + btnRect.bottom) / 2;
+      const sameRowCandidates = Array.from(document.querySelectorAll('span, div, h1, h2, h3, p, a'))
+        .filter((el) => {
+          if (!isInRightPane(el) || el.children.length > 1) return false;
+          const r = el.getBoundingClientRect();
+          if (r.right > btnRect.left - 15) return false;
+          const cy = (r.top + r.bottom) / 2;
+          return Math.abs(cy - btnCy) <= 28 && r.height >= 14 && r.height <= 46;
+        })
+        .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+
+      for (const el of sameRowCandidates) {
+        const t = (el.textContent || '').trim().split(/\s+/)[0];
+        if (!isInvalidCandidateName(t) && /^[\u4e00-\u9fa5a-zA-Z·]{2,8}$/.test(t)) {
+          return t;
+        }
+      }
+    }
+
+    // 2. 锚点 B：右侧对话区顶部包含「XX岁」的节点（兼容独立「31岁」或「31岁 | 9年 | 大专」），取同一行左侧姓名
+    const ageNodes = Array.from(document.querySelectorAll('span, div, p')).filter((el) => {
+      if (!isInRightPane(el) || el.children.length > 2) return false;
+      const r = el.getBoundingClientRect();
+      if (r.top < 50 || r.top > 260) return false;
+      const t = (el.textContent || '').trim();
+      return /^\d{2}岁/.test(t);
+    });
+    for (const ageEl of ageNodes) {
+      const ageRect = ageEl.getBoundingClientRect();
+      const ageCy = (ageRect.top + ageRect.bottom) / 2;
+      const sameRowLeftNodes = Array.from(document.querySelectorAll('span, div, h1, h2, h3, p, a'))
+        .filter((el) => {
+          if (!isInRightPane(el) || el.children.length > 1) return false;
+          const r = el.getBoundingClientRect();
+          return (
+            r.right <= ageRect.left + 12 &&
+            Math.abs((r.top + r.bottom) / 2 - ageCy) <= 26
+          );
+        })
+        .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+
+      for (const node of sameRowLeftNodes) {
+        const t = (node.textContent || '').trim().split(/\s+/)[0];
+        if (!isInvalidCandidateName(t) && /^[\u4e00-\u9fa5a-zA-Z·]{2,8}$/.test(t)) {
+          return t;
+        }
+      }
+      const parentText = (ageEl.parentElement?.innerText || '').replace(/\s+/g, ' ').trim();
+      const m = parentText.match(/^([\u4e00-\u9fa5a-zA-Z·]{2,8})\s+.*?\d{2}岁/);
+      if (m && !isInvalidCandidateName(m[1])) return m[1];
+    }
+
+    // 3. 从 PDF/DOCX 文件名反推姓名（仅当文件名里确实包含中文姓名时）
+    const fromPdf = extractNameFromFilename(previewPdf);
+    if (fromPdf) return fromPdf;
+
+    // 4. 确实找不到时如实返回「未知姓名」，绝不从左侧列表瞎抓别人
+    return '未知姓名';
   }
 
   window.addEventListener('message', (event) => {

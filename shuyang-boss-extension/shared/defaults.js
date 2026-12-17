@@ -112,11 +112,12 @@ window.SY_DEFAULTS = {
   },
   hrSync: {
     enabled: false,
+    apiMode: 'session', // session(直连人事系统现成接口，复用Cookie) | open_api(未来开放API)
     baseUrl: 'http://192.168.110.75:3300',
     appId: 'boss-rpa-sync',
     token: '',
     followupHr: '',
-    syncTrigger: 'MATCHED', // MATCHED(匹配即建档) | GREETED(仅打招呼后建档)
+    syncTrigger: 'RESUME', // RESUME(收到PDF简历一键入库) | GREETED(打招呼后建档) | MATCHED(匹配即建档)
     autoSyncResumeFile: true,
     triggerFeishuPush: false,
     hrJobsCache: [],

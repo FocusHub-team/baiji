@@ -1,0 +1,20 @@
+[Unit]
+Description=Shuyang Purchase Invoice Weekly Sync, Auto-Writeback and Grouped Reminder
+After=network-online.target postgresql.service
+StartLimitIntervalSec=3600
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/shuyang-purchase-invoice/backend
+EnvironmentFile=-/etc/shuyang-purchase-invoice/service.env
+Environment=DATA_DIR=/var/lib/shuyang-purchase-invoice
+Environment=PYTHON_BIN=/opt/shuyang-purchase-invoice/venv/bin/python
+Environment=REMIND_LOCK_FILE=/var/lib/shuyang-purchase-invoice/weekly-remind.lock
+ExecStart=/opt/shuyang-control/node/bin/node dist/tools/weekly-remind.js
+TimeoutStartSec=15min
+Restart=on-failure
+RestartSec=7min
+UMask=0077

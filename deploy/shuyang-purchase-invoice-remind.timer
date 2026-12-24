@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Shuyang Purchase Invoice Sync and Reminder every Friday at 09:30
+
+[Timer]
+OnCalendar=Fri *-*-* 09:30:00 Asia/Shanghai
+Persistent=true
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

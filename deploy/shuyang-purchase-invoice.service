@@ -1,0 +1,24 @@
+[Unit]
+Description=Shuyang Purchase Invoice Register Web Service
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/shuyang-purchase-invoice/backend
+EnvironmentFile=-/etc/shuyang-purchase-invoice/service.env
+Environment=HOST=127.0.0.1
+Environment=PORT=19825
+Environment=DATA_DIR=/var/lib/shuyang-purchase-invoice
+Environment=FRONTEND_DIST_DIR=/opt/shuyang-purchase-invoice/frontend/dist
+Environment=PYTHON_BIN=/opt/shuyang-purchase-invoice/venv/bin/python
+Environment=DISABLE_INTERNAL_CRON=true
+ExecStart=/opt/shuyang-control/node/bin/node dist/index.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

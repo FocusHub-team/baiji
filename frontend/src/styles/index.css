@@ -1,0 +1,94 @@
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Arial, sans-serif;
+  background-color: #f0f2f5;
+  color: #303133;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* 精致细滚动条（告别 Windows 粗灰默认滚动条） */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #f5f7fa;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #c8cdd5;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a8b0bc;
+}
+
+/* 财务数字等宽对齐 */
+.num-font {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
+/* 若依标准业务卡片 */
+.app-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ry-card {
+  background: #ffffff;
+  border: 1px solid #e6e9f0;
+  border-radius: 6px;
+  padding: 16px 18px;
+}
+
+.ry-search-form .el-form-item {
+  margin-bottom: 10px;
+}
+
+.ry-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ry-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+/* 表格视觉微调 */
+.el-table {
+  --el-table-border-color: #ebeef5;
+  --el-table-row-hover-bg-color: #f0f7ff;
+  font-size: 13px;
+}
+
+.el-table th.el-table__cell {
+  background-color: #f5f7fa !important;
+  color: #303133;
+  font-weight: 600;
+  font-size: 12.5px;
+  height: 38px;
+}
+
+.el-table td.el-table__cell {
+  padding: 7px 0;
+}

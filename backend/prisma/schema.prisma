@@ -1,0 +1,143 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  username     String   @unique
+  passwordHash String
+  realName     String
+  role         String   @default("finance") // admin | finance | viewer
+  status       Int      @default(1) // 1=启用 0=停用
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model SupplierOption {
+  id             Int      @id @default(autoincrement())
+  name           String   @unique
+  feishuOptionId String?
+  color          String   @default("#409EFF")
+  remark         String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model PurchaseInvoiceRecord {
+  id                   Int       @id @default(autoincrement())
+  // --- 飞书采购付款单源数据 ---
+  applyCode            String    @unique // 申请编号，如 202611160014
+  applyLink            String?   // 飞书采购付款单直达链接（用于卡片「查看详情」按钮跳转）
+  feishuInstanceCode   String?   // 飞书审批实例 Code
+  feishuRecordId       String?   // 飞书多维表格 record_id
+  applyStatus          String    @default("已通过") // 已通过 / 审批中 / 已拒绝
+  approvalType         String    @default("采购付款单")
+  completedAt          DateTime? // 完成时间
+  initiatorName        String    @default("") // 发起人
+  initiatorOpenId      String?   // 发起人飞书 open_id
+  currentHandler       String?   // 当前处理人
+  rawSupplierName      String?   // 原「供应商名称」列（SOP 注明不用管）
+  approvalSupplierName String?   // 审批详情中的「供应商名称」
+  paymentAmount        Decimal   @default(0) @db.Decimal(14, 2) // 本次付款金额
+  paymentEntity        String?   // 付款主体
+  bankAccountName      String?   // 收款银行账户-户名（用于核对发票销售方）
+  bankAccountNo        String?   // 收款银行账号
+  bankName             String?   // 收款银行
+  approvalInvoiceTag   String    @default("待开票") // 审批单「发票」列：已开票 / 待开票
+  attachmentCount      Int       @default(0)
+  attachmentsJson      Json?     // 审批附件列表
+  commentFilesJson     Json?     // 评论区上传文件列表
+
+  // --- SOP 财务登记与自动提取回填字段 ---
+  supplierName1        String?   // 供应商名称1（单选，无则新建）
+  invoiceStatus        String    @default("") // 发票状态：已开票 / ""
+  invoiceType          String?   // 发票类型：增值税专用发票 / 增值税普通发票
+  invoiceNumber        String?   // 数电发票号码
+  taxRate              String?   // 税率：13% / 3% / 1% 等
+  category             String?   // 类目（项目名称）
+  quantity             Decimal?  @db.Decimal(14, 4) // 数量
+  taxIncludedUnitPrice Decimal?  @db.Decimal(16, 8) // 含税单价（公式自动运算 = 价税合计 / 数量）
+  amountExclTax        Decimal?  @db.Decimal(14, 2) // 不含税金额
+  taxAmount            Decimal?  @db.Decimal(14, 2) // 税额
+  totalAmount          Decimal?  @db.Decimal(14, 2) // 价税合计
+  invoiceDate          String?   // 开票日期，如 2026年11月13日
+
+  // --- 核对、来源与同步状态 ---
+  sellerNameOnInvoice  String?   // 发票销售方名称
+  buyerNameOnInvoice   String?   // 发票购买方名称
+  sellerMatchStatus    String    @default("UNCHECKED") // MATCHED | MISMATCH | UNCHECKED
+  invoiceSource        String?   // COMMENT | ATTACHMENT | MANUAL
+  invoiceFileName      String?   // 已解析的发票文件名
+  invoiceFilePath      String?   // 本地保存的发票文件路径
+  commentHasInvoice    Boolean   @default(false) // 评论区是否已上传发票（停止催票条件）
+  bitableSynced        Boolean   @default(false) // 是否已回写多维表格
+  bitableSyncedAt      DateTime?
+
+  // --- 催票跟进状态 ---
+  lastRemindedAt       DateTime?
+  remindCount          Int       @default(0)
+  remindStopped        Boolean   @default(false) // 评论区上传发票或已开票即停止
+  remark               String?
+
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  reminderLogs         ReminderLog[]
+
+  @@index([applyStatus])
+  @@index([invoiceStatus])
+  @@index([supplierName1])
+  @@index([initiatorName])
+  @@index([completedAt])
+}
+
+model ReminderLog {
+  id              Int                   @id @default(autoincrement())
+  recordId        Int
+  record          PurchaseInvoiceRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  applyCode       String
+  initiatorName   String
+  initiatorOpenId String?
+  messageContent  String
+  channel         String                @default("FEISHU") // FEISHU | LOCAL_SIMULATION
+  status          String                @default("SUCCESS") // SUCCESS | FAILED
+  feishuMessageId String?
+  errorMessage    String?
+  sentAt          DateTime              @default(now())
+
+  @@index([recordId])
+  @@index([sentAt])
+}
+
+model SyncTaskLog {
+  id                Int       @id @default(autoincrement())
+  triggerType       String    @default("MANUAL") // MANUAL | CRON
+  taskScope         String    @default("ALL") // ALL | SYNC_ONLY | REMIND_ONLY
+  status            String    @default("RUNNING") // RUNNING | SUCCESS | FAILED
+  totalScanned      Int       @default(0)
+  newlyRegistered   Int       @default(0)
+  skippedCount      Int       @default(0)
+  mismatchCount     Int       @default(0)
+  reminderSentCount Int       @default(0)
+  errorCount        Int       @default(0)
+  summary           String?
+  detailJson        Json?
+  startedAt         DateTime  @default(now())
+  finishedAt        DateTime?
+
+  @@index([startedAt])
+}
+
+model SystemSetting {
+  id          Int      @id @default(autoincrement())
+  key         String   @unique
+  value       String   @default("")
+  category    String   @default("general") // feishu | ocr | reminder | general
+  description String?
+  updatedAt   DateTime @updatedAt
+}
